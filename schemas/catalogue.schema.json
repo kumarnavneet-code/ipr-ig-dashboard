@@ -307,6 +307,14 @@
                 "observedAt": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "sourcePages": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "uniqueItems": true
                 }
               },
               "required": [
