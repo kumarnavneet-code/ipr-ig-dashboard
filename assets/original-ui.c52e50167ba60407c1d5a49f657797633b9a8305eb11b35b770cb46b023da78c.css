@@ -6313,13 +6313,11 @@ footer {
     grid-template-columns: minmax(0, 1fr) auto !important;
     grid-template-rows: auto auto !important;
     gap: 12px 16px !important;
-    row-gap: 0 !important;
     align-items: center !important;
   }
   .research-workspace .research-identity {
     grid-column: 1 !important;
     grid-row: 1 !important;
-    padding-bottom: 0 !important;
   }
   .research-workspace .card-actions {
     grid-column: 2 !important;
@@ -6879,6 +6877,8 @@ footer {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
     grid-template-areas:
       "title title"
+      "subtitle subtitle"
+      "overview promoters"
       "glance promoters"
       "sources sources" !important;
     gap: 4px 8px !important;
@@ -7098,86 +7098,22 @@ footer {
 }
 
 
-/* Phone browsers use the available viewport directly; no simulated device frame. */
-@media (max-width: 559px) {
-  html, body {
-    width: 100%;
-    min-height: 100%;
-    margin: 0;
-    padding: 0;
-    overflow-x: hidden;
-  }
-  body {
-    display: block;
-    align-items: initial;
-    justify-content: initial;
-    background: var(--card);
-  }
-  .device-mockup {
-    width: 100%;
-    max-width: none;
-    height: 100svh;
-    height: 100dvh;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-  .device-status, .notch {
-    display: none !important;
-  }
+/* Center milestone markers on the shared phone timeline rail. */
+@media(max-width:559px){
+ #main .ipo-card .issue-dates{position:relative!important;isolation:isolate!important;--timeline-line-y:36px}
+ #main .ipo-card .issue-dates::before{content:""!important;display:block!important;position:absolute!important;left:12.5%!important;right:12.5%!important;top:36px!important;width:auto!important;height:2px!important;border-radius:999px!important;background:#cbd5e1!important;box-shadow:none!important;z-index:0!important;pointer-events:none!important}
+ #main .ipo-card .issue-dates .metric{position:static!important;text-align:center!important}
+ #main .ipo-card .issue-dates .metric::before{content:""!important;display:block!important;position:absolute!important;top:32px!important;margin:0!important;width:8px!important;height:8px!important;border:2px solid #64748b!important;border-radius:50%!important;background:#fff!important;box-shadow:none!important;box-sizing:border-box!important;z-index:1!important}
+ #main .ipo-card .issue-dates .milestone-opens::before{left:calc(12.5% - .25px)!important}
+ #main .ipo-card .issue-dates .milestone-closes::before{left:calc(37.5% - 2.75px)!important}
+ #main .ipo-card .issue-dates .milestone-allotment::before{left:calc(62.5% - 5.25px)!important}
+ #main .ipo-card .issue-dates .milestone-listing::before{left:calc(87.5% - 7.75px)!important}
+ #main .ipo-card .issue-dates .metric dd{margin-top:16px!important}
+ .evidence-mode #main .ipo-card .issue-dates::before{background:#475569!important}
+ .evidence-mode #main .ipo-card .issue-dates .metric::before{background:#151515!important;border-color:#94a3b8!important}
 }
 
-
-/* IPO WISE mobile viewport and full-screen controls. */
-.header-actions{display:flex;align-items:center;gap:8px;min-width:0}
-:root{--timeline-line-top:22.75px;--timeline-line-height:1.5px}
-.issue-dates .metric{position:static!important}
-.issue-dates .metric::before{position:absolute!important;top:calc(var(--timeline-line-top) + (var(--timeline-line-height) - 7.5px)/2)!important;margin:0!important;transform:none!important}
-.issue-dates .milestone-opens::before{left:calc(12.5% + .5px)!important}
-.issue-dates .milestone-closes::before{left:calc(37.5% - 3px)!important}
-.issue-dates .milestone-allotment::before{left:calc(62.5% - 6.5px)!important}
-.issue-dates .milestone-listing::before{left:calc(87.5% - 10px)!important}
-.issue-dates::before{top:calc(var(--timeline-line-top) + (var(--timeline-line-height) - 13px)/2)!important;height:13px!important}
-.issue-dates::after{top:var(--timeline-line-top)!important}
-.evidence-mode .issue-dates::before{top:calc(var(--timeline-line-top) + (var(--timeline-line-height) - 13px)/2)!important;height:13px!important}
-.evidence-mode .issue-dates::after{top:var(--timeline-line-top)!important}
-.evidence-mode{--timeline-line-top:22.75px}
-@media(max-width:767px){
- html,body{width:100%;min-height:100%;margin:0;padding:0;overflow-x:hidden}
- body{display:block;background:var(--card)}
- .device-mockup{width:100%;max-width:none;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;box-shadow:none}
- .device-status,.notch{display:none!important}
- main{min-width:0;max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
- .feed-list,.ipo-card,.carousel,.carousel-slide{min-width:0;max-width:100%}
- .header-inner{gap:6px;padding-left:12px;padding-right:12px}
- .story-bar{justify-content:flex-start;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
- .story-bar::-webkit-scrollbar{display:none}
- .story{flex:0 0 auto}
- .feed-list{padding-left:10px!important;padding-right:10px!important}
- .section-heading{padding-left:12px!important;padding-right:12px!important}
- .header-actions{gap:5px}
-}
-@media(max-width:380px){#fullscreen-toggle span{display:none}.header-inner{gap:4px}.header-actions{gap:3px}#evidence-toggle{gap:3px}.toggle-copy{font-size:8px}}
-
-
-/* Phone gesture and immersive-mode refinements. */
-main{touch-action:pan-x pan-y!important;scroll-behavior:smooth!important;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}
-@media(prefers-reduced-motion:reduce){main{scroll-behavior:auto!important}}
-
-
-/* Keep the phone header on one line and handle horizontal touch swipes directly. */
-@media(max-width:767px){
- .header-inner{flex-wrap:nowrap!important}
- .brand{white-space:nowrap!important;flex:0 0 auto}
- .header-actions{flex:0 0 auto}
- #fullscreen-toggle span{display:none!important}
- .carousel{touch-action:pan-y!important;overflow-x:hidden!important;overflow-y:hidden!important}
-}
-
-/* IPO WISE landscape research: remove the per-card social and save action row. */
-@media (min-width: 560px) and (orientation: landscape) {
-  .research-workspace .card-actions {
-    display: none !important;
-  }
+/* Keep per-card social and save actions out of the landscape research view. */
+@media (min-width:560px) and (orientation:landscape){
+ #main .research-workspace .card-actions{display:none!important}
 }
