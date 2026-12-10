@@ -1,7 +1,7 @@
 const modules={};
 modules["src/components/research-layout.js"]=(()=>{// One shared catalogue: compact landscape selection, original portrait carousel.
 function attachResearchLayout(main){
- const media=matchMedia('(min-width: 560px) and (orientation: landscape)');
+ const media=matchMedia('(min-width: 560px) and (orientation: landscape) and (pointer: fine)');
  const feed=main.querySelector('#feed-section'),catalogue=main.querySelector('#catalogue');
  const picker=document.createElement('aside');picker.id='landscape-ipo-picker';picker.setAttribute('aria-label','Choose an IPO');
  const label=document.createElement('p');label.className='picker-label';label.textContent='Choose an IPO';
@@ -30,7 +30,7 @@ function attachResearchLayout(main){
   main.classList.toggle('desktop-research-workspace',active&&isMultiColumn);
   for(const card of cards)card.setResearchLayout?.(isMultiColumn);
   if(!visible.some(c=>c.dataset.ipoId===selected))selected=visible[0]?.dataset.ipoId||null;
-  picker.hidden=!visible.length;
+  picker.hidden=!active||!visible.length;
   const next=visible.map(c=>c.id+'|'+c.querySelector('h3').textContent+'|'+c.querySelector('.lifecycle').textContent).join('\n');
   if(signature!==next){
    signature=next;names.replaceChildren();
@@ -1781,30 +1781,28 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
 
   const businessData = getReportedBusinessDetails(ipo);
 
-  if (!minimalCards) {
-    // B. Company Overview Card
-    const overviewCard = el('div', undefined, 'business-overview-card');
-    overviewCard.setAttribute('role', 'region');
-    overviewCard.setAttribute('aria-label', 'Company overview');
+  // B. Company Overview Card (always retained)
+  const overviewCard = el('div', undefined, 'business-overview-card');
+  overviewCard.setAttribute('role', 'region');
+  overviewCard.setAttribute('aria-label', 'Company overview');
 
-    const overviewText = el('p', businessData.overview, 'company-overview-text');
-    overviewCard.append(overviewText);
+  const overviewText = el('p', businessData.overview, 'company-overview-text');
+  overviewCard.append(overviewText);
 
-    // If raw description exists and is longer than transformed overview, provide optional expandable verbatim quote
-    if (businessData.rawDesc && businessData.rawDesc.length > 80) {
-      const originalDetails = el('details', undefined, 'original-business-details');
-      const origSummary = el('summary', undefined, 'original-business-trigger');
-      origSummary.append(
-        el('span', 'Original filing description', 'orig-label'),
-        el('span', '▾', 'orig-chevron')
-      );
-      const origContent = el('div', undefined, 'original-business-content');
-      origContent.append(el('blockquote', `"${businessData.rawDesc}"`, 'original-quote'));
-      originalDetails.append(origSummary, origContent);
-      overviewCard.append(originalDetails);
-    }
-    slidePanel.append(overviewCard);
+  // If raw description exists and is longer than transformed overview, provide optional expandable verbatim quote
+  if (businessData.rawDesc && businessData.rawDesc.length > 80) {
+    const originalDetails = el('details', undefined, 'original-business-details');
+    const origSummary = el('summary', undefined, 'original-business-trigger');
+    origSummary.append(
+      el('span', 'Original filing description', 'orig-label'),
+      el('span', '▾', 'orig-chevron')
+    );
+    const origContent = el('div', undefined, 'original-business-content');
+    origContent.append(el('blockquote', `"${businessData.rawDesc}"`, 'original-quote'));
+    originalDetails.append(origSummary, origContent);
+    overviewCard.append(originalDetails);
   }
+  slidePanel.append(overviewCard);
 
   // C. Business at a Glance Grid
   if (businessData.glance.length > 0) {
@@ -3489,7 +3487,7 @@ function createRecordsPanel({store, catalogue, onView = () => {}}) {
 
 return {createRecordsPanel};})();
 modules["src/config/feature-flags.js"]=(()=>{const DEFAULT_FEATURE_FLAGS = Object.freeze({
-  minimalCards: false,
+  minimalCards: true,
   bhavcopyInsights: false
 });
 
