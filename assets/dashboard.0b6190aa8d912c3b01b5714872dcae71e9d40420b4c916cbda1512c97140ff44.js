@@ -3305,13 +3305,19 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
 
 return {el,formatDate,createIPOCard};})();
 modules["src/domain/allotment-status.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
-const isApplied=record=>Object.hasOwn(record,'appliedAt')?Boolean(record.appliedAt):Boolean(record.application);
-function allotmentStatus(ipo,now=new Date().toISOString()){
- const t=ipo.timeline||{},published=validTimestamp(t.allotmentPublishedAt)&&Date.parse(t.allotmentPublishedAt)<=Date.parse(now);
- const candidates=[...(ipo.documents||[]),...(ipo.sources||[])];
- const registrarURL=registrarStatusURL(candidates);
- if(published)return {published:true,date:t.allotmentPublishedAt,url:registrarURL};
- return {published:false,date:validTimestamp(t.allotmentExpectedAt)?t.allotmentExpectedAt:null,url:null};
+const isApplied = record => record
+  ? (Object.hasOwn(record, 'appliedAt') ? Boolean(record.appliedAt) : Boolean(record.application))
+  : false;
+function allotmentStatus(ipo, now = new Date().toISOString()) {
+  const t = ipo?.timeline || {};
+  const published = validTimestamp(t.allotmentPublishedAt)
+    && validTimestamp(now)
+    && Date.parse(t.allotmentPublishedAt) <= Date.parse(now);
+  const docs = Array.isArray(ipo?.documents) ? ipo.documents : [];
+  const sources = Array.isArray(ipo?.sources) ? ipo.sources : [];
+  const registrarURL = registrarStatusURL([...docs, ...sources]);
+  if (published) return {published: true, date: t.allotmentPublishedAt, url: registrarURL};
+  return {published: false, date: validTimestamp(t.allotmentExpectedAt) ? t.allotmentExpectedAt : null, url: null};
 }
 // A basis-of-allotment document is evidence of publication, not an applicant lookup.
 // This route is bound to the official registrar host already present in issuer evidence.
@@ -3417,19 +3423,414 @@ function createRecordStore({schema, catalogue, storage, now = () => new Date().t
 }
 
 return {RECORDS_KEY,recordSummary,createRecordStore};})();
+modules["src/storage/alerts.js"]=(()=>{const {allotmentStatus}=modules["src/domain/allotment-status.js"];
+const {validTimestamp}=modules["src/domain/validation.js"];
+
+const ALERTS_KEY = 'ipo-wise.alerts.v1';
+const QUIET_HOURS_IST = Object.freeze({startHour: 23, endHour: 7});
+const MAX_SIZE = 250_000;
+const MAX_SUBSCRIPTIONS = 500;
+const MAX_HISTORY = 50;
+const FORBIDDEN_PII_KEYS = new Set(['pan', 'email', 'phone', 'mobile', 'applicationNo', 'dpId', 'clientId', 'userId']);
+
+const clone = value => JSON.parse(JSON.stringify(value));
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const empty = () => ({
+  schemaVersion: 1,
+  followAllSaved: false,
+  quietHours: {enabled: true, startHour: QUIET_HOURS_IST.startHour, endHour: QUIET_HOURS_IST.endHour},
+  subscriptions: {},
+  history: []
+});
+
+function istHour(at = new Date().toISOString()) {
+  if (!validTimestamp(at)) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(at));
+  const rawHour = Number(parts.find(item => item.type === 'hour')?.value);
+  return Number.isSafeInteger(rawHour) ? rawHour % 24 : null;
+}
+
+function isQuietHours(at = new Date().toISOString(), quietHours = {enabled: true}) {
+  if (!quietHours?.enabled) return false;
+  const hour = istHour(at);
+  if (hour === null) return false;
+  const start = Number.isSafeInteger(quietHours.startHour) ? quietHours.startHour : QUIET_HOURS_IST.startHour;
+  const end = Number.isSafeInteger(quietHours.endHour) ? quietHours.endHour : QUIET_HOURS_IST.endHour;
+  return start > end ? (hour >= start || hour < end) : (hour >= start && hour < end);
+}
+
+function alertPermissionState(win = typeof window !== 'undefined' ? window : globalThis) {
+  const NotificationApi = win?.Notification;
+  if (!NotificationApi || typeof NotificationApi.requestPermission !== 'function') {
+    return {
+      supported: false,
+      permission: 'unsupported',
+      label: 'Browser notifications unavailable in this browser'
+    };
+  }
+  const permission = ['granted', 'denied', 'default'].includes(NotificationApi.permission)
+    ? NotificationApi.permission
+    : 'default';
+  if (permission === 'granted') {
+    return {supported: true, permission, label: 'Enabled on this device'};
+  }
+  if (permission === 'denied') {
+    return {supported: true, permission, label: 'Blocked in browser settings'};
+  }
+  return {supported: true, permission, label: 'Ready to enable on this device'};
+}
+
+async function requestAlertPermission(win = typeof window !== 'undefined' ? window : globalThis) {
+  const state = alertPermissionState(win);
+  if (!state.supported) return state;
+  try {
+    await win.Notification.requestPermission();
+  } catch { /* Permission prompt dismissal or browser block returns current status safely. */ }
+  return alertPermissionState(win);
+}
+
+function assertNoForbiddenPii(value, path = '$') {
+  if (Array.isArray(value)) {
+    value.forEach((entry, idx) => assertNoForbiddenPii(entry, `${path}[${idx}]`));
+    return;
+  }
+  if (!isObject(value)) return;
+  for (const [key, nested] of Object.entries(value)) {
+    if (FORBIDDEN_PII_KEYS.has(key)) throw new Error(`Personal identifier key not permitted: ${key}`);
+    assertNoForbiddenPii(nested, `${path}.${key}`);
+  }
+}
+
+function safeHttpsOrNull(value) {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port;
+  } catch {
+    return false;
+  }
+}
+
+function createAlertStore({storage, now = () => new Date().toISOString()} = {}) {
+  let state = empty(), warning = null, raw = null, blocked = false;
+  const listeners = new Set();
+
+  if (storage === undefined) {
+    try { storage = globalThis.window?.localStorage ?? null; } catch { storage = null; }
+  }
+  if (!storage) {
+    warning = 'Storage is unavailable. Alert preferences last only for this session.';
+  }
+
+  const stamp = () => {
+    const at = now();
+    if (!validTimestamp(at)) throw new Error('The current time is invalid.');
+    return at;
+  };
+
+  function validate(data) {
+    if (!isObject(data) || data.schemaVersion !== 1) throw new Error('Invalid alert store version.');
+    if (typeof data.followAllSaved !== 'boolean') throw new Error('followAllSaved must be true or false.');
+    if (!isObject(data.quietHours) || typeof data.quietHours.enabled !== 'boolean') {
+      throw new Error('quietHours must specify enabled.');
+    }
+    if (!Number.isSafeInteger(data.quietHours.startHour) || data.quietHours.startHour < 0 || data.quietHours.startHour > 23 ||
+        !Number.isSafeInteger(data.quietHours.endHour) || data.quietHours.endHour < 0 || data.quietHours.endHour > 23) {
+      throw new Error('quietHours boundaries must be valid 24-hour integers.');
+    }
+    if (!isObject(data.subscriptions) || !Array.isArray(data.history)) {
+      throw new Error('Alert store subscriptions and history must be structured.');
+    }
+    assertNoForbiddenPii(data);
+    const at = stamp();
+    const subEntries = Object.entries(data.subscriptions);
+    if (subEntries.length > MAX_SUBSCRIPTIONS) throw new Error('Too many alert subscriptions.');
+    for (const [key, entry] of subEntries) {
+      if (!isObject(entry) || typeof entry.ipoId !== 'string' || entry.ipoId !== key || !entry.ipoId.trim()) {
+        throw new Error('Invalid subscription identifier.');
+      }
+      if (typeof entry.issuer !== 'string' || !entry.issuer.trim()) {
+        throw new Error('Subscription issuer is required.');
+      }
+      if (!validTimestamp(entry.enabledAt) || Date.parse(entry.enabledAt) > Date.parse(at)) {
+        throw new Error('Alert opt-in timestamp cannot be in the future.');
+      }
+    }
+    if (data.history.length > MAX_HISTORY) throw new Error('Too many alert history items.');
+    for (const item of data.history) {
+      if (!isObject(item) || typeof item.id !== 'string' || typeof item.ipoId !== 'string' || typeof item.issuer !== 'string') {
+        throw new Error('Invalid alert history entry.');
+      }
+      if (item.kind !== 'allotment_published') throw new Error('Unsupported alert history kind.');
+      if (!validTimestamp(item.detectedAt) || !validTimestamp(item.recordedAt) ||
+          Date.parse(item.detectedAt) > Date.parse(at) || Date.parse(item.recordedAt) > Date.parse(at)) {
+        throw new Error('Alert history timestamps cannot be in the future.');
+      }
+      if (!safeHttpsOrNull(item.url)) throw new Error('Unsafe registrar URL in alert history.');
+    }
+    if (JSON.stringify(data).length > MAX_SIZE) throw new Error('Alert settings exceed size limit.');
+  }
+
+  if (storage) {
+    try {
+      raw = storage.getItem(ALERTS_KEY);
+      if (raw !== null) {
+        if (raw.length > MAX_SIZE) throw new Error();
+        const parsed = JSON.parse(raw);
+        validate(parsed);
+        state = parsed;
+      }
+    } catch {
+      blocked = true;
+      warning = 'Stored alert settings could not be read or validated. They have been preserved until reset.';
+    }
+  }
+
+  function publish(next, {recover = false} = {}) {
+    validate(next);
+    if (blocked && !recover) throw new Error(warning);
+    if (storage) {
+      try {
+        const current = storage.getItem(ALERTS_KEY);
+        if (current !== raw && !recover) {
+          throw new Error('Alert settings changed in another tab. Reload before editing.');
+        }
+        const nextRaw = JSON.stringify(next);
+        storage.setItem(ALERTS_KEY, nextRaw);
+        raw = nextRaw;
+      } catch (error) {
+        warning = error.message.includes('another tab')
+          ? error.message
+          : 'Saving alert preferences failed. Free browser storage and retry.';
+        throw new Error(warning);
+      }
+    }
+    state = clone(next);
+    blocked = false;
+    warning = storage ? null : 'Storage is unavailable. Alert preferences last only for this session.';
+    for (const listener of listeners) listener(clone(state));
+    return clone(state);
+  }
+
+  const isSubscribed = ipoId => Boolean(state.subscriptions[ipoId]);
+  const shouldAlert = (ipoId, isSaved) => Boolean(isSaved && (state.followAllSaved || state.subscriptions[ipoId]));
+
+  return {
+    getState: () => clone(state),
+    getWarning: () => warning,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    isSubscribed,
+    shouldAlert,
+    setSubscribed(ipoId, enabled, issuer = ipoId) {
+      if (typeof ipoId !== 'string' || !ipoId.trim()) throw new Error('Issue identifier is required.');
+      if (typeof enabled !== 'boolean') throw new Error('Alert opt-in must be true or false.');
+      const next = clone(state);
+      if (enabled) {
+        next.subscriptions[ipoId] = {
+          ipoId,
+          issuer: String(issuer || ipoId).trim() || ipoId,
+          enabledAt: stamp()
+        };
+      } else {
+        delete next.subscriptions[ipoId];
+      }
+      return publish(next);
+    },
+    setFollowAllSaved(enabled) {
+      if (typeof enabled !== 'boolean') throw new Error('followAllSaved must be true or false.');
+      const next = clone(state);
+      next.followAllSaved = enabled;
+      return publish(next);
+    },
+    setQuietHours(enabled) {
+      if (typeof enabled !== 'boolean') throw new Error('Quiet hours setting must be true or false.');
+      const next = clone(state);
+      next.quietHours.enabled = enabled;
+      return publish(next);
+    },
+    syncConfirmedAllotments(catalogue, records = [], checkNow) {
+      if (blocked) return {state: clone(state), added: []};
+      const at = checkNow || stamp();
+      const ipos = Array.isArray(catalogue?.ipos) ? catalogue.ipos : [];
+      const seen = new Set(state.history.map(item => `${item.ipoId}:${item.detectedAt}`));
+      const added = [];
+      const next = clone(state);
+
+      for (const record of records) {
+        if (!record?.savedAt || !shouldAlert(record.ipoId, true)) continue;
+        const issue = ipos.find(ipo => ipo.id === record.ipoId);
+        if (!issue) continue;
+        const status = allotmentStatus(issue, at);
+        if (!status.published || !status.date) continue;
+        const dedupeKey = `${issue.id}:${status.date}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const entry = {
+          id: dedupeKey,
+          ipoId: issue.id,
+          issuer: issue.issuer || issue.id,
+          kind: 'allotment_published',
+          detectedAt: status.date,
+          recordedAt: stamp(),
+          url: status.url || null
+        };
+        added.push(entry);
+      }
+
+      if (!added.length) return {state: clone(state), added: []};
+      next.history = [...added, ...next.history].slice(0, MAX_HISTORY);
+      return {state: publish(next), added: clone(added)};
+    },
+    clearHistory() {
+      const next = clone(state);
+      next.history = [];
+      return publish(next);
+    },
+    clear: () => publish(empty(), {recover: true})
+  };
+}
+
+return {ALERTS_KEY,QUIET_HOURS_IST,istHour,isQuietHours,alertPermissionState,requestAlertPermission,createAlertStore};})();
 modules["src/components/records-panel.js"]=(()=>{const {isApplied,allotmentStatus}=modules["src/domain/allotment-status.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
+const {alertPermissionState,requestAlertPermission,isQuietHours}=modules["src/storage/alerts.js"];
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const button = (text, action) => { const node = el('button', text); node.type = 'button'; node.addEventListener('click', action); return node; };
-function createRecordsPanel({store, catalogue, onView = () => {}}) {
+const formatIstDate = iso => new Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric'}).format(new Date(iso)) + ' IST';
+function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = null, flags = null}) {
   const section = el('section', undefined, 'records-panel');
   section.setAttribute('aria-label', 'My watchlist');
   const title = el('h2', 'My watchlist'), stats = el('div', undefined, 'record-stats'), warning = el('p', undefined, 'record-warning');
+  const alertsSlot = el('div', undefined, 'alerts-preview-slot');
+  const alertsEnabled = Boolean(flags?.allotmentAlerts && alertStore);
+  alertsSlot.hidden = !alertsEnabled;
   const feedback = el('p', '', 'record-feedback'); feedback.setAttribute('aria-live', 'polite');
   const list = el('div', undefined, 'record-list');
-  section.append(title, el('p', 'IPOs you save from the feed appear here. Your watchlist stays in this browser on this device.'), stats, warning, feedback, list);
+  section.append(title, el('p', 'IPOs you save from the feed appear here. Your watchlist stays in this browser on this device.'), stats, alertsSlot, warning, feedback, list);
   const show = text => { feedback.textContent = text; };
-  function run(action, success) { try { action(); show(success); } catch (error) { show(error.message); warning.textContent = store.getWarning() || ''; } }
+  let historyOpen = false;
+  function run(action, success) { try { action(); show(success); } catch (error) { show(error.message); warning.textContent = [store.getWarning(), alertStore?.getWarning()].filter(Boolean).join(' '); } }
+  function buildSwitchRow({label, caption, checked, ariaLabel, onToggle}) {
+    const row = button(undefined, onToggle);
+    row.className = 'alerts-switch-row';
+    row.setAttribute('role', 'switch');
+    row.setAttribute('aria-checked', String(checked));
+    row.setAttribute('aria-label', ariaLabel || label);
+    const copy = el('span', undefined, 'alerts-switch-copy');
+    copy.append(el('strong', label), el('small', caption));
+    const track = el('span', undefined, 'alerts-switch-track');
+    track.setAttribute('aria-hidden', 'true');
+    track.append(el('span', undefined, 'alerts-switch-thumb'));
+    row.append(copy, track);
+    return row;
+  }
+  function renderAlertsPreview(clock) {
+    if (!alertsEnabled) {
+      alertsSlot.hidden = true;
+      alertsSlot.replaceChildren();
+      return null;
+    }
+    alertsSlot.hidden = false;
+    const alertState = alertStore.getState();
+    const perm = alertPermissionState();
+    const quietNow = isQuietHours(clock, alertState.quietHours);
+    const panel = el('section', undefined, 'alerts-preview-panel');
+    panel.setAttribute('aria-label', 'Allotment alerts preview');
+
+    const head = el('div', undefined, 'alerts-preview-head');
+    const titles = el('div', undefined, 'alerts-preview-titles');
+    titles.append(el('span', 'Allotment alerts · Preview', 'alerts-eyebrow'));
+    const badge = el('p', perm.label, 'alerts-permission-badge');
+    badge.dataset.permission = perm.permission;
+    titles.append(badge);
+    head.append(titles);
+
+    if (perm.supported && perm.permission === 'default') {
+      const permBtn = button('Enable alerts', async () => {
+        const nextPerm = await requestAlertPermission();
+        show(nextPerm.permission === 'granted' ? 'Browser notifications enabled on this device.' : nextPerm.label);
+        render();
+      });
+      permBtn.className = 'alerts-permission-btn';
+      head.append(permBtn);
+    }
+    panel.append(head);
+
+    if (!perm.supported || perm.permission === 'denied') {
+      const help = perm.permission === 'denied'
+        ? 'Notifications are blocked in browser settings. Confirmed allotments still appear below in Alert history.'
+        : 'Browser web push is unavailable here. On iOS, add IPO WISE to your Home Screen once server alerts launch.';
+      panel.append(el('p', help, 'alerts-helper-copy'));
+    }
+
+    const controls = el('div', undefined, 'alerts-preview-controls');
+    controls.append(
+      buildSwitchRow({
+        label: 'All saved IPOs',
+        caption: alertState.followAllSaved ? 'Tracking every saved issue' : 'Or opt in per saved IPO below',
+        checked: alertState.followAllSaved,
+        ariaLabel: 'Notify me for all saved IPOs',
+        onToggle: () => run(() => {
+          const nextVal = !alertState.followAllSaved;
+          alertStore.setFollowAllSaved(nextVal);
+          if (nextVal) alertStore.syncConfirmedAllotments(catalogue, store.getState().records, clock);
+        }, !alertState.followAllSaved ? 'All saved IPOs will log confirmed allotments.' : 'Switched to per-issue opt-in only.')
+      }),
+      buildSwitchRow({
+        label: 'Quiet hours (23:00–07:00 IST)',
+        caption: alertState.quietHours.enabled
+          ? (quietNow ? 'Quiet window active now (IST)' : 'Holds overnight cues until morning')
+          : 'Immediate overnight alerts enabled',
+        checked: alertState.quietHours.enabled,
+        ariaLabel: 'Quiet hours between 23:00 and 07:00 IST',
+        onToggle: () => run(
+          () => alertStore.setQuietHours(!alertState.quietHours.enabled),
+          !alertState.quietHours.enabled ? 'Quiet hours (23:00–07:00 IST) enabled.' : 'Immediate overnight alerts enabled.'
+        )
+      })
+    );
+    panel.append(controls);
+    panel.append(el('p', 'Local opt-in preview saved only on this device. No PAN, phone, or personal details needed; live push begins after worker rollout.', 'alerts-privacy-note'));
+
+    const drawer = el('details', undefined, 'alerts-history-drawer');
+    if (historyOpen || alertState.history.length > 0) drawer.open = historyOpen || alertState.history.length > 0;
+    drawer.addEventListener('toggle', () => { historyOpen = drawer.open; });
+    drawer.append(el('summary', `Alert history (${alertState.history.length})`));
+
+    if (!alertState.history.length) {
+      drawer.append(el('p', 'No confirmed allotment events logged yet. Enable Notify me on an IPO below to record confirmed dates and official registrar links here.', 'alerts-history-empty'));
+    } else {
+      const historyList = el('ul', undefined, 'alerts-history-list');
+      for (const item of alertState.history) {
+        const li = el('li', undefined, 'alerts-history-item');
+        const info = el('div', undefined, 'alerts-history-meta');
+        info.append(el('strong', item.issuer), el('span', `Allotment out · ${formatIstDate(item.detectedAt)}`));
+        li.append(info);
+        if (item.url) {
+          const link = el('a', 'Check allotment ↗');
+          link.href = item.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          li.append(link);
+        }
+        historyList.append(li);
+      }
+      const clearBtn = button('Clear history', () => {
+        historyOpen = false;
+        run(() => alertStore.clearHistory(), 'Alert history cleared on this device.');
+      });
+      clearBtn.className = 'alerts-clear-history';
+      drawer.append(historyList, clearBtn);
+    }
+    panel.append(drawer);
+    alertsSlot.replaceChildren(panel);
+    return alertState;
+  }
   function render() {
     const state = store.getState(), saved = state.records.filter(record => record.savedAt);
     const appliedRecords = state.records.filter(isApplied);
@@ -3454,7 +3855,10 @@ function createRecordsPanel({store, catalogue, onView = () => {}}) {
     analyticsGrid.append(tileSaved, tileApplied, tileAllotment);
     const srFallback = el('p', `${saved.length} saved`, 'visually-hidden');
     stats.replaceChildren(analyticsGrid, srFallback);
-    warning.textContent = store.getWarning() || ''; warning.hidden = !warning.textContent;
+    const combinedWarning = [store.getWarning(), alertsEnabled ? alertStore.getWarning() : null].filter(Boolean).join(' ');
+    warning.textContent = combinedWarning; warning.hidden = !combinedWarning;
+    const renderClock = catalogue?.mode === 'demo' ? catalogue.referenceAt : new Date().toISOString();
+    const alertState = renderAlertsPreview(renderClock);
     list.replaceChildren(el('h3', 'Saved IPOs'));
     if (!saved.length) list.append(el('p', 'No saved IPOs yet. Save an IPO from the feed to see it here.'));
     for (const record of saved) {
@@ -3473,6 +3877,26 @@ function createRecordsPanel({store, catalogue, onView = () => {}}) {
       toggle.setAttribute('aria-label',(isUpcoming?'Pre-applied for ':'Applied for ')+(issuer?.issuer||record.ipoId));
       toggle.title=isUpcoming?'Mark whether you pre-applied; saved only on this device.':'Mark whether you applied; saved only on this device.';
       heading.append(toggle);
+      if (alertsEnabled && alertState) {
+        const alertRow = el('div', undefined, 'record-alert-row');
+        const isExplicit = Boolean(alertState.subscriptions[record.ipoId]);
+        const notifyBtn = button(isExplicit ? 'Notify me · On' : 'Notify me', () => {
+          run(() => {
+            alertStore.setSubscribed(record.ipoId, !isExplicit, issuer?.issuer || record.ipoId);
+            if (!isExplicit) alertStore.syncConfirmedAllotments(catalogue, store.getState().records, renderClock);
+          }, !isExplicit ? 'Allotment alert enabled for this IPO on this device.' : 'Allotment alert turned off for this IPO.');
+          [...list.querySelectorAll('.record-card')].find(c => c.dataset.ipoId === record.ipoId)?.querySelector('.alert-optin-toggle')?.focus({preventScroll: true});
+        });
+        notifyBtn.className = 'alert-optin-toggle';
+        notifyBtn.setAttribute('role', 'switch');
+        notifyBtn.setAttribute('aria-checked', String(isExplicit));
+        notifyBtn.setAttribute('aria-label', 'Notify me when allotment is out for ' + (issuer?.issuer || record.ipoId));
+        alertRow.append(notifyBtn);
+        if (alertState.followAllSaved && !isExplicit) {
+          alertRow.append(el('span', 'Covered by All saved', 'alert-inherited-note'));
+        }
+        card.append(alertRow);
+      }
       const footer=el('div',undefined,'record-footer');
       if(applied&&issuer){const status=allotmentStatus(issuer);const box=el('div',undefined,'allotment-status');const date=status.date?new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric'}).format(new Date(status.date))+' IST':null;if(status.published){box.append(el('strong','Allotment out'));if(status.url){const link=el('a','Check allotment ↗');link.href=status.url;link.target='_blank';link.rel='noopener noreferrer';box.append(link);}else box.append(el('p','Registrar status link unavailable.'));}else box.append(el('strong',date?'Allotment expected · '+date:'Allotment date unavailable'));footer.append(box);}
       const actions = el('div', undefined, 'record-actions');
@@ -3481,14 +3905,15 @@ function createRecordsPanel({store, catalogue, onView = () => {}}) {
       actions.lastElementChild.setAttribute('aria-label','Remove '+(issuer?.issuer||record.ipoId)+' from watchlist');footer.append(actions);card.append(footer); list.append(card);
     }
   }
-  store.subscribe(render); render();
+  store.subscribe(render); alertStore?.subscribe(render); render();
   section.refresh=render;return section;
 }
 
 return {createRecordsPanel};})();
 modules["src/config/feature-flags.js"]=(()=>{const DEFAULT_FEATURE_FLAGS = Object.freeze({
   minimalCards: true,
-  bhavcopyInsights: false
+  bhavcopyInsights: false,
+  allotmentAlerts: false
 });
 
 function parseBoolFlag(raw) {
@@ -3532,6 +3957,7 @@ function resolveFeatureFlags({ search = '', storage = null, defaults = DEFAULT_F
 function applyFeatureFlags(flags, doc = typeof document !== 'undefined' ? document : null) {
   if (!doc?.body) return;
   doc.body.classList.toggle('ff-minimal-cards', Boolean(flags?.minimalCards));
+  doc.body.classList.toggle('ff-allotment-alerts', Boolean(flags?.allotmentAlerts));
 }
 
 return {DEFAULT_FEATURE_FLAGS,resolveFeatureFlags,applyFeatureFlags};})();
@@ -3550,6 +3976,7 @@ const {createIPOCard,formatDate}=modules["src/components/ipo-card.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
 const {isApplied}=modules["src/domain/allotment-status.js"];
 const {createRecordStore}=modules["src/storage/records.js"];
+const {createAlertStore}=modules["src/storage/alerts.js"];
 const {createRecordsPanel}=modules["src/components/records-panel.js"];
 const {toast}=modules["src/components/toaster.js"];
 const {resolveFeatureFlags,applyFeatureFlags}=modules["src/config/feature-flags.js"];
@@ -3572,7 +3999,7 @@ try {
   }
   $('#catalogue-mode').value=mode;
   $('#catalogue-mode').onchange=()=>{const url=new URL(location.href);url.searchParams.set('catalogue',$('#catalogue-mode').value);url.hash='';location.href=url.href;};
- }$('#engine-preview-notice').hidden=!['preview','live'].includes(mode);const preview=mode==='preview'?await loadEnginePreview():null;const catalogue=initial?.catalogue||(preview?preview.catalogue:await loadCatalogue(mode));let isolatedStorage;if(['preview','live'].includes(mode)){try{isolatedStorage=previewStorage(window.localStorage);}catch{isolatedStorage=null;}}const response=await fetch('./schemas/user-records.schema.json?v=65e439295aac14540838c78d7171988086bea5ebcb855f8ab83ae681d0131dfe',{cache:'no-store'});if(!response.ok)throw new Error('Personal record schema could not load.');const schema=await response.json();const store=createRecordStore({schema,catalogue,...(['preview','live'].includes(mode)?{storage:isolatedStorage}:{})});const clock=()=>catalogue.mode==='demo'?catalogue.referenceAt:new Date().toISOString();
+ }$('#engine-preview-notice').hidden=!['preview','live'].includes(mode);const preview=mode==='preview'?await loadEnginePreview():null;const catalogue=initial?.catalogue||(preview?preview.catalogue:await loadCatalogue(mode));let isolatedStorage;if(['preview','live'].includes(mode)){try{isolatedStorage=previewStorage(window.localStorage);}catch{isolatedStorage=null;}}const response=await fetch('./schemas/user-records.schema.json?v=65e439295aac14540838c78d7171988086bea5ebcb855f8ab83ae681d0131dfe',{cache:'no-store'});if(!response.ok)throw new Error('Personal record schema could not load.');const schema=await response.json();const store=createRecordStore({schema,catalogue,...(['preview','live'].includes(mode)?{storage:isolatedStorage}:{})});const alertStore=flags.allotmentAlerts?createAlertStore(['preview','live'].includes(mode)?{storage:isolatedStorage}:{}):null;const clock=()=>catalogue.mode==='demo'?catalogue.referenceAt:new Date().toISOString();
  if(catalogue.mode==='demo')$('#reference-clock').textContent=`Fixed demo clock: ${formatDate(catalogue.referenceAt)} · Catalogue updated ${formatDate(catalogue.updatedAt)}`;else{$('#dataset-badge').textContent='HISTORICAL REFERENCE';$('#dataset-description').textContent=catalogue.datasetLabel||'2024 IPOs · No live market data';$('#reference-clock').textContent=`Sources reflect historical observations · Source review ${new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric'}).format(new Date(catalogue.reviewedAt||catalogue.updatedAt))} · Historical figures are not current fundamentals · Lifecycle uses current IST time`;}
  let researchLayout;const cards=new Map();const feed=$('#feed-section'),records=$('#records-section');const announce=(message,type='info')=>{status.textContent=message;if(type==='error'||type==='warning')toast.error(message);};let storyFilter='all';const social=createSocialStore(isolatedStorage);
  function navigate(view){if(view==='records'){suggestions.close();closeFinder();}feed.hidden=view!=='feed';records.hidden=view!=='records';$('#feed-nav').setAttribute('aria-pressed',String(view==='feed'));$('#records-nav').setAttribute('aria-pressed',String(view==='records'));researchLayout?.refresh();}
@@ -3584,8 +4011,10 @@ try {
  function updateStoryRing(buttonId,count){const btn=document.getElementById(buttonId);if(!btn)return;const ring=btn.querySelector('.story-ring');if(!ring)return;btn.dataset.count=String(count);let svg=ring.querySelector('.story-ring-svg');if(!svg){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','story-ring-svg');svg.setAttribute('viewBox','0 0 54 54');svg.setAttribute('aria-hidden','true');const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');circle.setAttribute('class','story-ring-circle');circle.setAttribute('cx','27');circle.setAttribute('cy','27');circle.setAttribute('r','24.5');circle.setAttribute('fill','none');circle.setAttribute('stroke-width','2.5');circle.setAttribute('stroke-linecap','round');svg.appendChild(circle);ring.prepend(svg);}const circle=svg.querySelector('.story-ring-circle');if(!circle)return;const C=2*Math.PI*24.5;if(count<=0){circle.setAttribute('stroke','url(#ig-story-muted)');circle.setAttribute('stroke-dasharray','none');circle.setAttribute('stroke-dashoffset','0');circle.setAttribute('stroke-opacity','0.6');}else if(count===1){circle.setAttribute('stroke','url(#ig-story-gradient)');circle.setAttribute('stroke-dasharray','none');circle.setAttribute('stroke-dashoffset','0');circle.setAttribute('stroke-opacity','1');}else{circle.setAttribute('stroke','url(#ig-story-gradient)');circle.setAttribute('stroke-opacity','1');const gap=8;const dash=Math.max(6,(C/count)-gap);circle.setAttribute('stroke-dasharray',`${dash.toFixed(2)} ${gap.toFixed(2)}`);circle.setAttribute('stroke-dashoffset',`${(-(gap/2)).toFixed(2)}`);}}
  function updateAllStoryRings(){const now=clock();updateStoryRing('story-walkthrough',1);updateStoryRing('story-all',catalogue.ipos.length);updateStoryRing('story-closing',catalogue.ipos.filter(i=>matchesStory(i,'closing',now)).length);updateStoryRing('story-upcoming',catalogue.ipos.filter(i=>matchesStory(i,'upcoming',now)).length);updateStoryRing('story-open',catalogue.ipos.filter(i=>matchesStory(i,'open',now)).length);updateStoryRing('story-allotment',catalogue.ipos.filter(i=>matchesStory(i,'allotment',now)).length);updateStoryRing('story-listing',catalogue.ipos.filter(i=>matchesStory(i,'listing',now)).length);}
  function filter(){const ordered=sortFeed(catalogue.ipos,clock());if(ordered.some((ipo,i)=>$('#catalogue').children[i]!==cards.get(ipo.id)))for(const ipo of ordered)$('#catalogue').append(cards.get(ipo.id));const query=$('#search').value.trim().toLocaleLowerCase();const stage=$('#lifecycle-filter').value;let count=0;for(const ipo of catalogue.ipos){const card=cards.get(ipo.id);const visible=ipo.issuer.toLocaleLowerCase().includes(query)&&(stage==='all'||card.dataset.lifecycle===stage)&&matchesStory(ipo,storyFilter,clock());card.hidden=!visible;if(visible)count++;}document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stage===stage)));$('#count').textContent=`${count} of ${catalogue.ipos.length} issues`;$('#empty').hidden=count!==0;if(catalogue.previewScope==='current')$('#empty').textContent='No matching IPOs in the available source coverage. Other sources or event dates are unverified; this does not establish that no IPOs exist.';$('#finder-results').textContent=`Show ${count} ${count===1?'IPO':'IPOs'}`;document.querySelectorAll('.story:not(#story-walkthrough)').forEach(button=>button.setAttribute('aria-pressed',String(button.id===({closing:'story-closing',allotment:'story-allotment',listing:'story-listing'}[storyFilter]||(stage==='open'?'story-open':stage==='upcoming'?'story-upcoming':'story-all')))));researchLayout?.refresh();updateAllStoryRings();}
- function refreshSaved(){const records=store.getState().records;for(const [id,card]of cards){const rec=records.find(r=>r.ipoId===id);card.setSaved(store.isSaved(id),rec?isApplied(rec):false);}const warning=store.getWarning();$('#storage-warning').hidden=!warning;$('#storage-warning').textContent=warning||'';}
- const recordsPanel=createRecordsPanel({store,catalogue,onView:viewIPO});records.append(recordsPanel);store.subscribe(refreshSaved);refreshSaved();filter();
+ function refreshSaved(){const records=store.getState().records;for(const [id,card]of cards){const rec=records.find(r=>r.ipoId===id);card.setSaved(store.isSaved(id),rec?isApplied(rec):false);}syncAllotmentAlerts(false);const warning=store.getWarning();$('#storage-warning').hidden=!warning;$('#storage-warning').textContent=warning||'';}
+ function syncAllotmentAlerts(notifyNew=false){if(!alertStore)return;try{const {added}=alertStore.syncConfirmedAllotments(catalogue,store.getState().records,clock());if(notifyNew&&added.length){toast.info(added.length===1?`Allotment out: ${added[0].issuer}`:`${added.length} allotments published`,{description:'Official registrar link logged in My tracker',action:{label:'My Tracker →',onClick:()=>$('#records-nav').click()}});}}catch{/* Alert history warning is displayed inside My tracker. */}}
+ syncAllotmentAlerts(false);
+ const recordsPanel=createRecordsPanel({store,catalogue,onView:viewIPO,alertStore,flags});records.append(recordsPanel);store.subscribe(refreshSaved);refreshSaved();filter();
  const suggestions=attachSearchSuggestions($('#search'),catalogue.ipos,{onChange:filter,onSelect:ipo=>{viewIPO(ipo.id);$('#search').value=ipo.issuer;filter();closeFinder();}});$('#lifecycle-filter').addEventListener('change',filter);$('#reset').onclick=()=>{suggestions.close();$('#search').value='';$('#lifecycle-filter').value='all';filter();};$('#feed-nav').onclick=()=>navigate('feed');$('#records-nav').onclick=()=>navigate('records');$('#evidence-toggle').onclick=()=>{const viewport=$('#main').getBoundingClientRect();const anchor=[...cards.values()].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>viewport.top&&card.getBoundingClientRect().top<viewport.bottom);const anchorTop=anchor?.getBoundingClientRect().top;const enabled=$('#evidence-toggle').getAttribute('aria-pressed')!=='true';$('#evidence-toggle').setAttribute('aria-pressed',String(enabled));document.body.classList.toggle('evidence-mode',enabled);$('#evidence-state').textContent=enabled?'Evidence on':'Show sources';$('#evidence-toggle').setAttribute('aria-label',enabled?'Hide evidence view':'Show facts, risks and sources');for(const card of cards.values())card.setEvidence(enabled);if(anchor)$('#main').scrollBy(0,anchor.getBoundingClientRect().top-anchorTop);announce(enabled?'Evidence view enabled. Sources, facts and editorial analysis are labelled on each issue.':'Standard view enabled.');};
  function deepLink(){const match=location.hash.match(/^#ipo=(.+)$/);if(match){try{viewIPO(decodeURIComponent(match[1]));}catch{announce('This issue link is invalid.');}}}window.addEventListener('hashchange',deepLink);if(preview)$('#engine-preview-notice').textContent=preview.message;announce((preview?(preview.previewLoaded?'Engine snapshot loaded: '+catalogue.ipos.length+(catalogue.previewScope==='current'?' current IPOs from available sources.':' historical IPOs.'):'Preview unavailable; historical catalogue loaded.'):null)||`${catalogue.mode==='demo'?'Demo catalogue':'Historical reference'} ready. Swipe research or choose a slide dot.`);deepLink();
  const haptic=ms=>{if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(ms);}catch{}};
@@ -3605,7 +4034,7 @@ try {
  if(connected){
   function describeConnection(result){$('#engine-preview-notice').textContent=result.message;$('#dataset-badge').textContent=result.state==='stale'?'CONNECTED · STALE':'CONNECTED FEED';$('#dataset-description').textContent='Official-source discovery · Partial research coverage';$('#reference-clock').textContent=result.message;for(const card of cards.values())card.setFreshness(result.health,clock());}
   describeConnection(initial);announce('Connected feed loaded: '+catalogue.ipos.length+' IPOs from available official sources.');
-  async function refreshFeed(){const result=await connected.poll();if(result.changed&&result.catalogue){const anchor=[...cards.values()].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>$('#main').getBoundingClientRect().top);const anchorId=anchor?.id,top=anchor?.getBoundingClientRect().top;Object.assign(catalogue,result.catalogue);renderCards();suggestions.update(catalogue.ipos);recordsPanel.refresh();refreshSaved();filter();const replacement=anchorId&&document.getElementById(anchorId);if(replacement)$('#main').scrollBy(0,replacement.getBoundingClientRect().top-top);announce('Connected feed updated: '+catalogue.ipos.length+' IPOs.');}describeConnection(result);}
+  async function refreshFeed(){const result=await connected.poll();if(result.changed&&result.catalogue){const anchor=[...cards.values()].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>$('#main').getBoundingClientRect().top);const anchorId=anchor?.id,top=anchor?.getBoundingClientRect().top;Object.assign(catalogue,result.catalogue);renderCards();suggestions.update(catalogue.ipos);syncAllotmentAlerts(true);recordsPanel.refresh();refreshSaved();filter();const replacement=anchorId&&document.getElementById(anchorId);if(replacement)$('#main').scrollBy(0,replacement.getBoundingClientRect().top-top);announce('Connected feed updated: '+catalogue.ipos.length+' IPOs.');}describeConnection(result);}
   setInterval(()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();},60000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();});
  }
