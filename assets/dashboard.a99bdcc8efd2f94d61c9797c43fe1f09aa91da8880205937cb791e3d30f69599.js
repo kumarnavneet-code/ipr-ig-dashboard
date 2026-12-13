@@ -1681,7 +1681,11 @@ function getReportedBusinessDetails(ipo) {
     overview = overview.replace(/^we operate\s+/i, 'The company operates ');
   } else if (/^we provide\s+/i.test(overview)) {
     overview = overview.replace(/^we provide\s+/i, 'The company provides ');
-  } else if (!/^(the company|designs|manufactures|operates|provides)/i.test(overview)) {
+  } else if (/^(?:established|founded|incorporated|commenced operations)\s+in\s+(?:19|20)\d{2},\s+we\s+are\b/i.test(overview)) {
+    overview = overview.replace(/\bwe are\b/i, 'the company is');
+  } else if (/^our company\s+/i.test(overview)) {
+    overview = overview.replace(/^our company\s+/i, 'The company ');
+  } else if (!/^(the company|designs|manufactures|operates|provides)/i.test(overview) && !/\b(?:is|are|operates?|provides?|manufactures?|designs?|develops?|offers?)\b/i.test(overview.slice(0, 120))) {
     overview = 'The company is engaged in ' + overview.charAt(0).toLowerCase() + overview.slice(1);
   }
 
@@ -1914,7 +1918,7 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
 
   slidePanel.append(promoterSection);
 
-  // E. Disclosed Promoter Awards (if present)
+  // E. Disclosed Promoter Awards, Company Milestones & Website / Leadership Insights (if present)
   const awards = (ipo.notes || []).filter(n => (n.text || '').startsWith('Disclosed promoter award · '));
   if (awards.length) {
     const awardsCard = el('div', undefined, 'promoter-awards-card');
@@ -1928,8 +1932,38 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
     slidePanel.append(awardsCard);
   }
 
+  const leadershipNotes = (ipo.notes || []).filter(n => (n.text || '').startsWith('Management leadership · '));
+  if (leadershipNotes.length) {
+    const leadCard = el('div', undefined, 'promoter-awards-card');
+    leadCard.append(el('span', 'KEY MANAGEMENT LEADERSHIP', 'awards-eyebrow'));
+    for (const note of leadershipNotes.slice(0, 3)) {
+      leadCard.append(
+        el('p', note.text.replace('Management leadership · ', ''), 'award-text'),
+        sourceLine(ipo, note.sourceIds, note.observedAt)
+      );
+    }
+    slidePanel.append(leadCard);
+  }
+
+  const companyContextNotes = (ipo.notes || []).filter(n =>
+    (n.text || '').startsWith('Official company website · ') ||
+    (n.text || '').startsWith('Disclosed company milestone · ') ||
+    (n.text || '').startsWith('Website company milestone · ')
+  );
+  if (companyContextNotes.length) {
+    const ctxCard = el('div', undefined, 'promoter-awards-card');
+    ctxCard.append(el('span', 'COMPANY WEBSITE & MILESTONES', 'awards-eyebrow'));
+    for (const note of companyContextNotes.slice(0, 4)) {
+      ctxCard.append(
+        el('p', note.text.replace(/^(?:Official company website|Disclosed company milestone|Website company milestone) · /, ''), 'award-text'),
+        sourceLine(ipo, note.sourceIds, note.observedAt)
+      );
+    }
+    slidePanel.append(ctxCard);
+  }
+
   // F. Research Status / Coverage Notice
-  const hasProfiles = (ipo.notes || []).some(n => (n.text || '').startsWith('Promoter background · '));
+  const hasProfiles = (ipo.notes || []).some(n => (n.text || '').startsWith('Promoter background · ') || (n.text || '').startsWith('Management leadership · '));
   const coverageNotes = (ipo.notes || []).filter(n => (n.text || '').startsWith('Enrichment coverage · '));
 
   if (!hasProfiles || coverageNotes.length) {
