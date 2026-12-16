@@ -7391,4 +7391,39 @@ main{touch-action:pan-x pan-y!important;scroll-behavior:smooth!important;-webkit
  border-color:#6d4db3;
  color:#e9ddff;
 }
+.allotment-cta-row{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:8px;
+ margin:0 12px 6px;
+ padding:6px 9px;
+ border-radius:8px;
+ background:#f2effa;
+ border:1px solid #ded1f4;
+ font-size:11px;
+}
+.allotment-cta-row span{
+ color:#4c3185;
+ font-weight:600;
+ min-width:0;
+}
+.allotment-cta-row a{
+ font-weight:700;
+ color:#5b21b6;
+ white-space:nowrap;
+ text-decoration:none;
+}
+.allotment-cta-row a:hover{text-decoration:underline}
+.carousel-slide .allotment-cta-row{margin:0 0 8px}
+.evidence-mode .allotment-cta-row{background:#251c36;border-color:#49355f}
+.evidence-mode .allotment-cta-row span{color:#e2d4ff}
+.evidence-mode .allotment-cta-row a{color:#c4a4ff}
+@media(min-width:740px) and (orientation:landscape){
+ .research-workspace .offer-slide .allotment-cta-row:not([hidden]){
+  grid-column:1/-1;
+  grid-row:5;
+  margin:0;
+ }
+}
 

@@ -1091,6 +1091,41 @@ function financialPages(stories){
 }
 
 return {financialPeriod,financialValue,financialStories,financialPages};})();
+modules["src/domain/allotment-status.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
+const isApplied = record => record
+  ? (Object.hasOwn(record, 'appliedAt') ? Boolean(record.appliedAt) : Boolean(record.application))
+  : false;
+function allotmentStatus(ipo, now = new Date().toISOString()) {
+  const t = ipo?.timeline || {};
+  const published = validTimestamp(t.allotmentPublishedAt)
+    && validTimestamp(now)
+    && Date.parse(t.allotmentPublishedAt) <= Date.parse(now);
+  const docs = Array.isArray(ipo?.documents) ? ipo.documents : [];
+  const sources = Array.isArray(ipo?.sources) ? ipo.sources : [];
+  const registrarURL = registrarStatusURL([...docs, ...sources]);
+  if (published) return {published: true, date: t.allotmentPublishedAt, url: registrarURL};
+  return {published: false, date: validTimestamp(t.allotmentExpectedAt) ? t.allotmentExpectedAt : null, url: null};
+}
+// A basis-of-allotment document is evidence of publication, not an applicant lookup.
+// This route is bound to the official registrar host already present in issuer evidence.
+const REGISTRAR_STATUS_TARGETS=[
+ {match:u=>u.hostname==='in.mpms.mufg.com'&&(/^\/Initial_Offer\/PDF\/[1-9]\d*\/BasisOfAllotment\.pdf$/i.test(u.pathname)||u.pathname==='/Initial_Offer/public-issues.html'),url:'https://in.mpms.mufg.com/Initial_Offer/public-issues.html'},
+ {match:u=>(['ipo.bigshareonline.com','ipo1.bigshareonline.com','ipo2.bigshareonline.com'].includes(u.hostname)&&/^\/(?:IPO_Status|ipo_status)\.html$/i.test(u.pathname))||(u.hostname==='www.bigshareonline.com'&&/^\/(?:ipo_allotment_status|corporate_announcement)\.aspx$/i.test(u.pathname)),url:'https://ipo.bigshareonline.com/IPO_Status.html'},
+ {match:u=>(u.hostname==='ipostatus.kfintech.com'&&/^\/?$/.test(u.pathname))||((u.hostname==='ris.kfintech.com'||u.hostname==='risop.kfintech.com')&&/^\/ipostatus\/?$/i.test(u.pathname)),url:'https://ipostatus.kfintech.com/'}
+];
+function registrarStatusURL(candidates){
+ for(const source of candidates){
+  try{
+   const u=new URL(source.url);
+   if(u.protocol!=='https:'||u.username||u.password||u.port)continue;
+   const target=REGISTRAR_STATUS_TARGETS.find(entry=>entry.match(u));
+   if(target)return target.url;
+  }catch{ /* Invalid or unsupported registrar evidence has no lookup destination. */ }
+ }
+ return null;
+}
+
+return {isApplied,allotmentStatus,registrarStatusURL};})();
 modules["src/components/enrichment-slot.js"]=(()=>{// Enrichment slot adapter: renders promoter backgrounds, awards, and coverage notes.
 // Decouples backend enrichment projections from core card UI presentation.
 function renderEnrichmentDetails(ipo, container, {el, sourceLine}) {
@@ -3161,6 +3196,7 @@ return {formatMilestoneDate,calculateMinimumInvestment,getIssueSizeDetails,getIs
 modules["src/components/ipo-card.js"]=(()=>{const {informationFreshness}=modules["src/domain/data-freshness.js"];
 const {financialStories,financialPeriod,financialValue,financialPages}=modules["src/domain/financial-story.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
+const {allotmentStatus}=modules["src/domain/allotment-status.js"];
 const {closingDayCountdown,swipeDirection}=modules["src/domain/research-actions.js"];
 const {renderEnrichmentDetails,isEnrichmentNote}=modules["src/components/enrichment-slot.js"];
 const {renderEvidenceSlide}=modules["src/components/evidence-view.js"];
@@ -3324,7 +3360,7 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
 }
  const slider=el('div',undefined,'carousel');slider.id=item.id+'-slides';slider.tabIndex=0;slider.setAttribute('role','region');slider.setAttribute('aria-roledescription','carousel');slider.setAttribute('aria-label',`${ipo.issuer} details; use arrow keys or swipe`);
  const slide=(title)=>{const panel=el('section',undefined,'carousel-slide');panel.append(el('p','ISSUE DETAILS','eyebrow'),el('h4',title));slider.append(panel);return panel;};
- const offer=slide('The issue at a glance');offer.classList.add('offer-slide');offer.prepend(timeline);offer.insertBefore(lifecycle,timeline.nextSibling);const metrics=renderInvestmentSummary(ipo,{el});const composition=renderCompositionCard(ipo,{el,minimalCards});offer.append(metrics,composition,sourceLine(ipo,ipo.sourceIds,informationFreshness(ipo,null).company.sourceAt));
+ const offer=slide('The issue at a glance');offer.classList.add('offer-slide');offer.prepend(timeline);const allotmentCta=el('div',undefined,'allotment-cta-row');allotmentCta.hidden=true;const allotmentCtaLabel=el('span','Allotment out · Official registrar portal');const allotmentCtaLink=el('a','Check allotment ↗');allotmentCtaLink.target='_blank';allotmentCtaLink.rel='noopener noreferrer';allotmentCta.append(allotmentCtaLabel,allotmentCtaLink);offer.insertBefore(lifecycle,timeline.nextSibling);offer.insertBefore(allotmentCta,lifecycle.nextSibling);const metrics=renderInvestmentSummary(ipo,{el});const composition=renderCompositionCard(ipo,{el,minimalCards});offer.append(metrics,composition,sourceLine(ipo,ipo.sourceIds,informationFreshness(ipo,null).company.sourceAt));
  if(ipo.offerTerms?.basis==='calculated_upper_band_ceiling')offer.append(el('p','Calculated from disclosed terms at the upper band; discounts are not deducted. Final proceeds remain pending.','muted calculation-note'));
  const business=slide('Business & people');
  renderBusinessSlide(ipo,business,{el,safeLink,sourceLine,isEnrichmentNote,minimalCards});
@@ -3343,45 +3379,10 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
  item.setResearchLayout=enabled=>{if(researchLayout===enabled)return;researchLayout=enabled;slider.setAttribute('aria-roledescription',enabled?'research sections':'carousel');slider.setAttribute('aria-label',ipo.issuer+(enabled?' research sections': ' details; use arrow keys or swipe'));sync();slider.scrollTo({left:enabled?0:current*slider.clientWidth,behavior:'instant'});};
  const identityPanel=el('div',undefined,'research-identity');identityPanel.append(header,label);article.append(identityPanel,slider,controls,actions);item.append(article);
  item.setFreshness=(health,clock=new Date().toISOString())=>{const values=informationFreshness(ipo,health,Date.parse(clock));const text=(name,v)=>name+': '+v.state+(v.sourceAt?' · Source observed '+formatDate(v.sourceAt):'')+(v.checkedAt?' · Collector checked '+formatDate(v.checkedAt):'');subscriptionFreshness.textContent=text('Subscription',values.subscription);freshness.replaceChildren(...[['Company / offer',values.company],['Subscription',values.subscription],['Allotment / listing',values.events]].map(([name,v])=>el('p',text(name,v))));};if(currentPreview)item.setFreshness(null,now);
- item.setSaved=(saved,applied=false)=>{isSaved=Boolean(saved);isApplied=Boolean(applied);item.dataset.saved=String(isSaved);item.dataset.applied=String(isApplied);save.setAttribute('aria-label',isSaved?'Remove '+ipo.issuer+' from watchlist':'Save '+ipo.issuer+' to watchlist');save.setAttribute('aria-pressed',String(isSaved));syncMilestones();};item.setSocial=state=>{like.setAttribute('aria-pressed',String(state.liked));like.setAttribute('aria-label',(state.liked?'Unlike ':'Like ')+ipo.issuer);comment.setAttribute('aria-label','Comments coming soon for '+ipo.issuer);};item.setEvidence=enabled=>{item.classList.toggle('evidence-active',enabled);if(enabled){current=panels.length-1;sync();if(researchLayout){if(item.dataset.researchSelected==='true'&&!item.hidden)evidence.scrollIntoView({block:'start',behavior:'instant'});}else slider.scrollTo({left:current*slider.clientWidth,behavior:'instant'});}else{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});}};item.resetSlide=()=>{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});};item.updateLifecycle=clock=>{currentClock=clock;const state=getLifecycle(ipo,clock);badge.textContent=state.label;badge.dataset.status=state.status;item.dataset.lifecycle=state.status;syncMilestones();};item.updateLifecycle(now);item.setSaved(false,false);return item;
+ item.setSaved=(saved,applied=false)=>{isSaved=Boolean(saved);isApplied=Boolean(applied);item.dataset.saved=String(isSaved);item.dataset.applied=String(isApplied);save.setAttribute('aria-label',isSaved?'Remove '+ipo.issuer+' from watchlist':'Save '+ipo.issuer+' to watchlist');save.setAttribute('aria-pressed',String(isSaved));syncMilestones();};item.setSocial=state=>{like.setAttribute('aria-pressed',String(state.liked));like.setAttribute('aria-label',(state.liked?'Unlike ':'Like ')+ipo.issuer);comment.setAttribute('aria-label','Comments coming soon for '+ipo.issuer);};item.setEvidence=enabled=>{item.classList.toggle('evidence-active',enabled);if(enabled){current=panels.length-1;sync();if(researchLayout){if(item.dataset.researchSelected==='true'&&!item.hidden)evidence.scrollIntoView({block:'start',behavior:'instant'});}else slider.scrollTo({left:current*slider.clientWidth,behavior:'instant'});}else{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});}};item.resetSlide=()=>{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});};item.updateLifecycle=clock=>{currentClock=clock;const state=getLifecycle(ipo,clock);badge.textContent=state.label;badge.dataset.status=state.status;item.dataset.lifecycle=state.status;const allot=allotmentStatus(ipo,clock);const showAllotCta=Boolean(allot.published&&allot.url);allotmentCta.hidden=!showAllotCta;if(showAllotCta){allotmentCtaLink.href=allot.url;allotmentCtaLink.setAttribute('aria-label',`Check allotment status for ${ipo.issuer} on official registrar (opens in a new tab)`);}syncMilestones();};item.updateLifecycle(now);item.setSaved(false,false);return item;
 }
 
 return {el,formatDate,createIPOCard};})();
-modules["src/domain/allotment-status.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
-const isApplied = record => record
-  ? (Object.hasOwn(record, 'appliedAt') ? Boolean(record.appliedAt) : Boolean(record.application))
-  : false;
-function allotmentStatus(ipo, now = new Date().toISOString()) {
-  const t = ipo?.timeline || {};
-  const published = validTimestamp(t.allotmentPublishedAt)
-    && validTimestamp(now)
-    && Date.parse(t.allotmentPublishedAt) <= Date.parse(now);
-  const docs = Array.isArray(ipo?.documents) ? ipo.documents : [];
-  const sources = Array.isArray(ipo?.sources) ? ipo.sources : [];
-  const registrarURL = registrarStatusURL([...docs, ...sources]);
-  if (published) return {published: true, date: t.allotmentPublishedAt, url: registrarURL};
-  return {published: false, date: validTimestamp(t.allotmentExpectedAt) ? t.allotmentExpectedAt : null, url: null};
-}
-// A basis-of-allotment document is evidence of publication, not an applicant lookup.
-// This route is bound to the official registrar host already present in issuer evidence.
-const REGISTRAR_STATUS_TARGETS=[
- {match:u=>u.hostname==='in.mpms.mufg.com'&&(/^\/Initial_Offer\/PDF\/[1-9]\d*\/BasisOfAllotment\.pdf$/i.test(u.pathname)||u.pathname==='/Initial_Offer/public-issues.html'),url:'https://in.mpms.mufg.com/Initial_Offer/public-issues.html'},
- {match:u=>(['ipo.bigshareonline.com','ipo1.bigshareonline.com','ipo2.bigshareonline.com'].includes(u.hostname)&&/^\/(?:IPO_Status|ipo_status)\.html$/i.test(u.pathname))||(u.hostname==='www.bigshareonline.com'&&/^\/(?:ipo_allotment_status|corporate_announcement)\.aspx$/i.test(u.pathname)),url:'https://ipo.bigshareonline.com/IPO_Status.html'},
- {match:u=>(u.hostname==='ipostatus.kfintech.com'&&/^\/?$/.test(u.pathname))||((u.hostname==='ris.kfintech.com'||u.hostname==='risop.kfintech.com')&&/^\/ipostatus\/?$/i.test(u.pathname)),url:'https://ipostatus.kfintech.com/'}
-];
-function registrarStatusURL(candidates){
- for(const source of candidates){
-  try{
-   const u=new URL(source.url);
-   if(u.protocol!=='https:'||u.username||u.password||u.port)continue;
-   const target=REGISTRAR_STATUS_TARGETS.find(entry=>entry.match(u));
-   if(target)return target.url;
-  }catch{ /* Invalid or unsupported registrar evidence has no lookup destination. */ }
- }
- return null;
-}
-
-return {isApplied,allotmentStatus,registrarStatusURL};})();
 modules["src/storage/records.js"]=(()=>{const {isApplied}=modules["src/domain/allotment-status.js"];
 const {validateUserRecords, validTimestamp}=modules["src/domain/validation.js"];
 const RECORDS_KEY = 'ipo-radar.records.v1';
@@ -3877,15 +3878,14 @@ function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = n
   function render() {
     const state = store.getState(), saved = state.records.filter(record => record.savedAt);
     const appliedRecords = state.records.filter(isApplied);
+    const renderClock = catalogue?.mode === 'demo' ? catalogue.referenceAt : new Date().toISOString();
     let allottedCount = 0, pendingCount = 0;
-    for (const record of saved) {
-      if (isApplied(record)) {
-        const issuer = catalogue?.ipos?.find(ipo => ipo.id === record.ipoId);
-        if (issuer) {
-          const status = allotmentStatus(issuer);
-          if (status.published) allottedCount++;
-          else pendingCount++;
-        }
+    for (const record of appliedRecords) {
+      const issuer = catalogue?.ipos?.find(ipo => ipo.id === record.ipoId);
+      if (issuer) {
+        const status = allotmentStatus(issuer, renderClock);
+        if (status.published) allottedCount++;
+        else pendingCount++;
       }
     }
     const analyticsGrid = el('div', undefined, 'tracker-analytics-grid');
@@ -3900,7 +3900,6 @@ function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = n
     stats.replaceChildren(analyticsGrid, srFallback);
     const combinedWarning = [store.getWarning(), alertsEnabled ? alertStore.getWarning() : null].filter(Boolean).join(' ');
     warning.textContent = combinedWarning; warning.hidden = !combinedWarning;
-    const renderClock = catalogue?.mode === 'demo' ? catalogue.referenceAt : new Date().toISOString();
     const alertState = renderAlertsPreview(renderClock);
     list.replaceChildren(el('h3', 'Saved IPOs'));
     if (!saved.length) list.append(el('p', 'No saved IPOs yet. Save an IPO from the feed to see it here.'));
@@ -3941,7 +3940,7 @@ function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = n
         card.append(alertRow);
       }
       const footer=el('div',undefined,'record-footer');
-      if(applied&&issuer){const status=allotmentStatus(issuer);const box=el('div',undefined,'allotment-status');const date=status.date?new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric'}).format(new Date(status.date))+' IST':null;if(status.published){box.append(el('strong','Allotment out'));if(status.url){const link=el('a','Check allotment ↗');link.href=status.url;link.target='_blank';link.rel='noopener noreferrer';box.append(link);}else box.append(el('p','Registrar status link unavailable.'));}else box.append(el('strong',date?'Allotment expected · '+date:'Allotment date unavailable'));footer.append(box);}
+      if(applied&&issuer){const status=allotmentStatus(issuer,clock);const box=el('div',undefined,'allotment-status');const date=status.date?new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric'}).format(new Date(status.date))+' IST':null;if(status.published){box.append(el('strong','Allotment out'));if(status.url){const link=el('a','Check allotment ↗');link.href=status.url;link.target='_blank';link.rel='noopener noreferrer';box.append(link);}else box.append(el('p','Registrar status link unavailable.'));}else box.append(el('strong',date?'Allotment expected · '+date:'Allotment date unavailable'));footer.append(box);}
       const actions = el('div', undefined, 'record-actions');
       if (issuer) actions.append(button('View IPO', () => onView(record.ipoId)));
       actions.append(button(record.savedAt ? 'Remove' : 'Save IPO', () => run(() => store.toggleSaved(record.ipoId), 'Watchlist updated.')));
