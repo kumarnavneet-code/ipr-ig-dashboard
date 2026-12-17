@@ -1106,6 +1106,12 @@ function allotmentStatus(ipo, now = new Date().toISOString()) {
   if (published) return {published: true, date: t.allotmentPublishedAt, url: registrarURL};
   return {published: false, date: validTimestamp(t.allotmentExpectedAt) ? t.allotmentExpectedAt : null, url: null};
 }
+/** Return Slide 1 registrar CTA state; visible only while allotment is published prior to listing. */
+function slideAllotmentCta(ipo, lifecycleStatus, now = new Date().toISOString()) {
+  if (lifecycleStatus !== 'allotment_published') return {show: false, url: null};
+  const allot = allotmentStatus(ipo, now);
+  return allot.published && allot.url ? {show: true, url: allot.url} : {show: false, url: null};
+}
 // A basis-of-allotment document is evidence of publication, not an applicant lookup.
 // This route is bound to the official registrar host already present in issuer evidence.
 const REGISTRAR_STATUS_TARGETS=[
@@ -1125,7 +1131,7 @@ function registrarStatusURL(candidates){
  return null;
 }
 
-return {isApplied,allotmentStatus,registrarStatusURL};})();
+return {isApplied,allotmentStatus,slideAllotmentCta,registrarStatusURL};})();
 modules["src/components/enrichment-slot.js"]=(()=>{// Enrichment slot adapter: renders promoter backgrounds, awards, and coverage notes.
 // Decouples backend enrichment projections from core card UI presentation.
 function renderEnrichmentDetails(ipo, container, {el, sourceLine}) {
@@ -3196,7 +3202,7 @@ return {formatMilestoneDate,calculateMinimumInvestment,getIssueSizeDetails,getIs
 modules["src/components/ipo-card.js"]=(()=>{const {informationFreshness}=modules["src/domain/data-freshness.js"];
 const {financialStories,financialPeriod,financialValue,financialPages}=modules["src/domain/financial-story.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
-const {allotmentStatus}=modules["src/domain/allotment-status.js"];
+const {slideAllotmentCta}=modules["src/domain/allotment-status.js"];
 const {closingDayCountdown,swipeDirection}=modules["src/domain/research-actions.js"];
 const {renderEnrichmentDetails,isEnrichmentNote}=modules["src/components/enrichment-slot.js"];
 const {renderEvidenceSlide}=modules["src/components/evidence-view.js"];
@@ -3379,7 +3385,7 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
  item.setResearchLayout=enabled=>{if(researchLayout===enabled)return;researchLayout=enabled;slider.setAttribute('aria-roledescription',enabled?'research sections':'carousel');slider.setAttribute('aria-label',ipo.issuer+(enabled?' research sections': ' details; use arrow keys or swipe'));sync();slider.scrollTo({left:enabled?0:current*slider.clientWidth,behavior:'instant'});};
  const identityPanel=el('div',undefined,'research-identity');identityPanel.append(header,label);article.append(identityPanel,slider,controls,actions);item.append(article);
  item.setFreshness=(health,clock=new Date().toISOString())=>{const values=informationFreshness(ipo,health,Date.parse(clock));const text=(name,v)=>name+': '+v.state+(v.sourceAt?' · Source observed '+formatDate(v.sourceAt):'')+(v.checkedAt?' · Collector checked '+formatDate(v.checkedAt):'');subscriptionFreshness.textContent=text('Subscription',values.subscription);freshness.replaceChildren(...[['Company / offer',values.company],['Subscription',values.subscription],['Allotment / listing',values.events]].map(([name,v])=>el('p',text(name,v))));};if(currentPreview)item.setFreshness(null,now);
- item.setSaved=(saved,applied=false)=>{isSaved=Boolean(saved);isApplied=Boolean(applied);item.dataset.saved=String(isSaved);item.dataset.applied=String(isApplied);save.setAttribute('aria-label',isSaved?'Remove '+ipo.issuer+' from watchlist':'Save '+ipo.issuer+' to watchlist');save.setAttribute('aria-pressed',String(isSaved));syncMilestones();};item.setSocial=state=>{like.setAttribute('aria-pressed',String(state.liked));like.setAttribute('aria-label',(state.liked?'Unlike ':'Like ')+ipo.issuer);comment.setAttribute('aria-label','Comments coming soon for '+ipo.issuer);};item.setEvidence=enabled=>{item.classList.toggle('evidence-active',enabled);if(enabled){current=panels.length-1;sync();if(researchLayout){if(item.dataset.researchSelected==='true'&&!item.hidden)evidence.scrollIntoView({block:'start',behavior:'instant'});}else slider.scrollTo({left:current*slider.clientWidth,behavior:'instant'});}else{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});}};item.resetSlide=()=>{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});};item.updateLifecycle=clock=>{currentClock=clock;const state=getLifecycle(ipo,clock);badge.textContent=state.label;badge.dataset.status=state.status;item.dataset.lifecycle=state.status;const allot=allotmentStatus(ipo,clock);const showAllotCta=Boolean(allot.published&&allot.url);allotmentCta.hidden=!showAllotCta;if(showAllotCta){allotmentCtaLink.href=allot.url;allotmentCtaLink.setAttribute('aria-label',`Check allotment status for ${ipo.issuer} on official registrar (opens in a new tab)`);}syncMilestones();};item.updateLifecycle(now);item.setSaved(false,false);return item;
+ item.setSaved=(saved,applied=false)=>{isSaved=Boolean(saved);isApplied=Boolean(applied);item.dataset.saved=String(isSaved);item.dataset.applied=String(isApplied);save.setAttribute('aria-label',isSaved?'Remove '+ipo.issuer+' from watchlist':'Save '+ipo.issuer+' to watchlist');save.setAttribute('aria-pressed',String(isSaved));syncMilestones();};item.setSocial=state=>{like.setAttribute('aria-pressed',String(state.liked));like.setAttribute('aria-label',(state.liked?'Unlike ':'Like ')+ipo.issuer);comment.setAttribute('aria-label','Comments coming soon for '+ipo.issuer);};item.setEvidence=enabled=>{item.classList.toggle('evidence-active',enabled);if(enabled){current=panels.length-1;sync();if(researchLayout){if(item.dataset.researchSelected==='true'&&!item.hidden)evidence.scrollIntoView({block:'start',behavior:'instant'});}else slider.scrollTo({left:current*slider.clientWidth,behavior:'instant'});}else{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});}};item.resetSlide=()=>{current=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});};item.updateLifecycle=clock=>{currentClock=clock;const state=getLifecycle(ipo,clock);badge.textContent=state.label;badge.dataset.status=state.status;item.dataset.lifecycle=state.status;const cta=slideAllotmentCta(ipo,state.status,clock);allotmentCta.hidden=!cta.show;if(cta.show){allotmentCtaLink.href=cta.url;allotmentCtaLink.setAttribute('aria-label',`Check allotment status for ${ipo.issuer} on official registrar (opens in a new tab)`);}syncMilestones();};item.updateLifecycle(now);item.setSaved(false,false);return item;
 }
 
 return {el,formatDate,createIPOCard};})();
