@@ -1891,7 +1891,7 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
   const promoterHeading = el('div', undefined, 'promoters-heading-row');
   promoterHeading.append(
     el('h5', 'Who are the promoters?', 'promoters-heading'),
-    el('span', ipo.promoters?.length ? `${ipo.promoters.length} Disclosed` : 'None identified', 'promoters-count-badge')
+    el('span', ipo.promoters?.length ? `${ipo.promoters.length} Disclosed` : 'Professionally managed', 'promoters-count-badge')
   );
   promoterSection.append(promoterHeading);
 
