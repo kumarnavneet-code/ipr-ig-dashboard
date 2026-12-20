@@ -417,7 +417,7 @@ return {loadEnginePreview,previewStorage};})();
 modules["src/domain/lifecycle.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
 const labels = {
   upcoming: 'Upcoming', open: 'Open', closed: 'Closed',
-  allotment_published: 'Allotment published', listed: 'Listed', unknown: 'Dates unavailable',
+  allotment_published: 'Allotment out', listed: 'Listed', unknown: 'Dates unavailable',
 };
 const stamp = value => value instanceof Date ? value.getTime() : typeof value === 'number' ? value : validTimestamp(value) ? Date.parse(value) : NaN;
 function timeLeft(target, now) {
