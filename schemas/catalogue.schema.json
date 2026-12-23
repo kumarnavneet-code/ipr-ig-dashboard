@@ -48,7 +48,11 @@
             "maxLength": 2000
           },
           "segment": {
-            "const": "mainboard"
+            "type": "string",
+            "enum": [
+              "mainboard",
+              "sme"
+            ]
           },
           "currency": {
             "const": "INR"
