@@ -69,20 +69,16 @@ const PTR_MIN_THRESHOLD_PX=80;
 const PTR_MAX_THRESHOLD_PX=130;
 const PTR_DWELL_MS=150;
 const PTR_COOLDOWN_MS=20000;
-const PTR_INDICATOR_HEIGHT_PX=40;
-const PTR_MESSAGE_OFFSET_PX=32;
 const PTR_LOCK_PX=8;
 const PTR_SNAP_MS=240;
 const PTR_MESSAGE_HOLD_MS=700;
 const PTR_MESSAGE_FADE_MS=200;
 const PTR_RAMP_START_RATIO=0.45;
-const PTR_REVEAL_PX=46;
+const PTR_REVEAL_PX=42;
 const PTR_MESSAGES=Object.freeze({updated:'Feed updated',unchanged:"You're all caught up",error:"Couldn't refresh. Try again"});
 const IGNORE='input,textarea,select,[contenteditable="true"],.story-bar,header,.bottom-nav,.dev-break-toggle,dialog,.walkthrough-coach';
-const ARROW='<svg class="ptr-arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" y1="3.5" x2="10" y2="15"/><polyline points="5.5 11 10 15.5 14.5 11"/></svg>';
 const ICONS={
   updated:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.5 10.2 2.4 2.4 4.6-4.8"/></svg>',
-  unchanged:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 10.5 3.1 3.1 6-6.2"/></svg>',
   error:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><line x1="10" y1="6.4" x2="10" y2="10.4"/><circle cx="10" cy="13.6" r="0.7" fill="currentColor"/></svg>'
 };
 const SKEL='<div class="sk-head"><span class="sk-block sk-avatar"></span><div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div><span class="sk-block sk-pill"></span><span class="sk-block sk-counter"></span></div><div class="sk-offer"><div class="sk-timeline-row"><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span></div><div class="sk-glance-grid"><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span></div><div class="sk-block sk-split"></div></div><div class="sk-controls"><span class="sk-block sk-step"></span><div class="sk-dots"><span class="sk-block sk-dot sk-dot-active"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div><span class="sk-block sk-step"></span></div><div class="sk-actions"><span class="sk-block sk-icon"></span><span class="sk-block sk-icon"></span><span class="sk-block sk-icon sk-icon-end"></span></div>';
@@ -93,43 +89,31 @@ function createSkeletonCards(count=2,doc=document){const n=Math.max(1,Math.min(4
 function attachPullToRefresh({scrollContainer,surface,list,emptyEl=null,feedSection=null,onRefresh,threshold=null,dwellMs=PTR_DWELL_MS,messageHoldMs=PTR_MESSAGE_HOLD_MS,messageFadeMs=PTR_MESSAGE_FADE_MS,doc=typeof document!=='undefined'?document:null,win=typeof window!=='undefined'?window:null,isBlocked=()=>false,vibrate=ms=>{if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(ms);}catch{}},setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}={}){
   if(!scrollContainer||!surface||!list||typeof onRefresh!=='function'||!doc)return{destroy(){},isRefreshing:()=>false,showMessage(){},trigger:async()=>null};
   surface.classList.add('ptr-surface');
-  const ind=doc.createElement('div');ind.className='ptr-indicator';ind.setAttribute('aria-hidden','true');ind.dataset.state='idle';ind.innerHTML=`<span class="ptr-row">${ARROW}<span class="ptr-label">Pull to refresh</span></span>`;
-  const label=ind.querySelector('.ptr-label');
   const msg=doc.createElement('div');msg.className='ptr-message';msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');msg.hidden=true;
-  surface.prepend(msg);surface.prepend(ind);
+  surface.prepend(msg);
   let phase='idle',refreshing=false,sx=0,sy=0,gt=null,thr=typeof threshold==='number'?threshold:PTR_THRESHOLD_PX,crossed=false,act=false,dt=0,st=0,ht=0,ft=0;
   const clrD=()=>{if(dt){clearTimer(dt);dt=0;}},clrM=()=>{if(ht){clearTimer(ht);ht=0;}if(ft){clearTimer(ft);ft=0;}},clrS=()=>{if(st){clearTimer(st);st=0;}};
   const setListT=(v,wc)=>{list.style.transform=v;if(wc!==undefined)list.style.willChange=wc;if(emptyEl&&!emptyEl.hidden){emptyEl.style.transform=v;if(wc!==undefined)emptyEl.style.willChange=wc;}};
   const atTop=t=>{if((scrollContainer.scrollTop||0)>0||(list.scrollTop||0)>0)return false;for(let n=t;n&&n!==scrollContainer;n=n.parentElement){if((n.scrollTop||0)>0){const oy=win?.getComputedStyle?.(n)?.overflowY;if(!oy||oy==='auto'||oy==='scroll'||oy==='overlay'){if(n.scrollHeight>n.clientHeight+1||!win?.getComputedStyle)return false;}}}return true;};
-  const clrOffset=()=>{surface.classList.remove('ptr-message-open','ptr-message-closing');if(phase==='idle'){setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}}};
-  const hideMsg=()=>{clrM();msg.classList.remove('is-visible','is-fading');msg.hidden=true;clrOffset();};
-  const setIndIdle=()=>{ind.style.transform=`translate3d(0,-${PTR_INDICATOR_HEIGHT_PX}px,0)`;ind.style.opacity='0';ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');if(label)label.textContent='Pull to refresh';};
-  const clearSnap=()=>{clrS();surface.classList.remove('ptr-snapping');setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}ind.style.transform='';ind.style.opacity='';ind.style.willChange='';ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');};
-  const snapBack=()=>{clrS();surface.classList.remove('ptr-active');surface.classList.add('ptr-snapping');setListT('translate3d(0,0,0)');setIndIdle();st=setTimer(clearSnap,PTR_SNAP_MS+20);};
+  const hideMsg=()=>{clrM();msg.classList.remove('is-visible','is-fading');msg.hidden=true;};
+  const clearSnap=()=>{clrS();surface.classList.remove('ptr-snapping');setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}};
+  const snapBack=()=>{clrS();surface.classList.remove('ptr-active');surface.classList.add('ptr-snapping');setListT('translate3d(0,0,0)');st=setTimer(clearSnap,PTR_SNAP_MS+20);};
   const showMessage=(status,custom)=>{
-    clrM();clrS();setIndIdle();
-    surface.classList.remove('ptr-active','ptr-snapping','ptr-message-closing');
-    msg.dataset.status=status;msg.innerHTML=`${ICONS[status]||ICONS.unchanged}<span class="ptr-msg-text"></span>`;
-    const te=msg.querySelector('.ptr-msg-text');if(te)te.textContent=custom||PTR_MESSAGES[status]||PTR_MESSAGES.unchanged;
-    msg.classList.remove('is-fading');msg.hidden=false;surface.classList.add('ptr-message-open');
-    setListT(`translate3d(0,${PTR_MESSAGE_OFFSET_PX}px,0)`,'transform');
+    if(status==='unchanged'){hideMsg();return;}
+    clrM();msg.dataset.status=status;msg.innerHTML=`${ICONS[status]||''}<span class="ptr-msg-text"></span>`;
+    const te=msg.querySelector('.ptr-msg-text');if(te)te.textContent=custom||PTR_MESSAGES[status]||'';
+    msg.classList.remove('is-fading');msg.hidden=false;
     const rev=()=>{if(!msg.hidden&&!msg.classList.contains('is-fading'))msg.classList.add('is-visible');};
     typeof win?.requestAnimationFrame==='function'?win.requestAnimationFrame(rev):rev();
-    ht=setTimer(()=>{ht=0;msg.classList.remove('is-visible');msg.classList.add('is-fading');surface.classList.remove('ptr-message-open');surface.classList.add('ptr-message-closing');setListT('translate3d(0,0,0)');ft=setTimer(()=>{ft=0;msg.classList.remove('is-fading');msg.hidden=true;clrOffset();},messageFadeMs);},messageHoldMs);
+    ht=setTimer(()=>{ht=0;msg.classList.remove('is-visible');msg.classList.add('is-fading');ft=setTimer(()=>{ft=0;msg.classList.remove('is-fading');msg.hidden=true;},messageFadeMs);},messageHoldMs);
   };
-  const execute=async({deferSnap=false}={})=>{
-    if(refreshing)return null;refreshing=true;hideMsg();let done=false;
-    try{
-      const p=Promise.resolve(onRefresh());
-      if(deferSnap&&typeof win?.requestAnimationFrame==='function'){let got=false;p.then(()=>{got=true;},()=>{got=true;});win.requestAnimationFrame(()=>{if(!got&&refreshing)snapBack();});}
-      const res=await p;done=true;
-      if(res?.status&&res.status!=='busy')showMessage(res.status,res.message);else snapBack();
-      return res;
-    }catch{done=true;const fb={status:'error',message:PTR_MESSAGES.error};showMessage('error',fb.message);return fb;}
-    finally{refreshing=false;if(!done&&msg.hidden)snapBack();}
+  const execute=async()=>{
+    if(refreshing)return null;refreshing=true;hideMsg();
+    try{const res=await Promise.resolve(onRefresh());if(res?.status==='updated'||res?.status==='error')showMessage(res.status,res.message);return res;}
+    catch{const fb={status:'error',message:PTR_MESSAGES.error};showMessage('error',fb.message);return fb;}
+    finally{refreshing=false;}
   };
-  const setPull=(prog,vis)=>{const t=vis>0?`translate3d(0,${vis.toFixed(1)}px,0)`:'';setListT(t);const iy=Math.min(vis-PTR_INDICATOR_HEIGHT_PX,(vis-PTR_INDICATOR_HEIGHT_PX)*0.5);ind.style.transform=`translate3d(0,${iy.toFixed(1)}px,0)`;ind.style.opacity=String(Math.max(0,Math.min(1,prog)).toFixed(2));};
-  const armReady=()=>{if(phase!=='dwelling'||refreshing)return;phase='ready';ind.dataset.state='ready';ind.setAttribute('aria-hidden','false');if(label)label.textContent='Release to refresh';if(!crossed){crossed=true;vibrate(10);}};
+  const armReady=()=>{if(phase!=='dwelling'||refreshing)return;phase='ready';if(!crossed){crossed=true;vibrate(10);}};
   const onStart=e=>{
     if(refreshing||feedSection?.hidden||isBlocked()||!e.touches||e.touches.length!==1||e.target?.closest?.(IGNORE)||!atTop(e.target)){phase='idle';return;}
     const t=e.touches[0];sx=t.clientX;sy=t.clientY;gt=e.target;thr=typeof threshold==='number'?threshold:computePullThreshold(win?.innerHeight||scrollContainer.clientHeight);crossed=false;act=false;clrD();phase='tracking';
@@ -139,25 +123,26 @@ function attachPullToRefresh({scrollContainer,surface,list,emptyEl=null,feedSect
     if(!e.touches||e.touches.length!==1){clrD();if(act)snapBack();phase='idle';gt=null;act=false;return;}
     const t=e.touches[0],dx=t.clientX-sx,dy=t.clientY-sy;
     if(phase==='tracking'){if(Math.abs(dx)<PTR_LOCK_PX&&Math.abs(dy)<PTR_LOCK_PX)return;if(dy<=0||Math.abs(dx)>=dy||!atTop(gt)){phase='rejected';return;}phase='armed';}
-    if(dy<=0){clrD();if(act){ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');setPull(0,0);phase='pulling';}else phase='rejected';return;}
+    if(dy<=0){clrD();if(act){setListT('');phase='pulling';}else phase='rejected';return;}
     if(e.cancelable)e.preventDefault();
     const rs=Math.round(thr*PTR_RAMP_START_RATIO);if(!act&&dy<=rs)return;
-    if(!act){act=true;clrS();hideMsg();surface.classList.remove('ptr-snapping');surface.classList.add('ptr-active');setListT(list.style.transform||'','transform');ind.style.willChange='transform, opacity';}
+    if(!act){act=true;clrS();hideMsg();surface.classList.remove('ptr-snapping');surface.classList.add('ptr-active');setListT(list.style.transform||'','transform');}
     const past=dy>=thr;
     if(past){
       if(phase!=='ready'&&phase!=='dwelling'){
-        phase=dwellMs>0?'dwelling':'ready';ind.dataset.state=phase==='ready'?'ready':'pulling';ind.setAttribute('aria-hidden','false');if(label)label.textContent=phase==='ready'?'Release to refresh':'Pull to refresh';
+        phase=dwellMs>0?'dwelling':'ready';
         if(phase==='ready'&&!crossed){crossed=true;vibrate(10);}else if(phase==='dwelling'){clrD();dt=setTimer(()=>{dt=0;armReady();},dwellMs);}
       }
-    }else{clrD();crossed=false;phase='pulling';ind.dataset.state='pulling';ind.setAttribute('aria-hidden','false');if(label)label.textContent='Pull to refresh';}
-    const prog=Math.max(0,Math.min(1,(dy-rs)/Math.max(1,thr-rs))),vis=past?PTR_REVEAL_PX+Math.min(24,(dy-thr)*0.2):prog*PTR_REVEAL_PX;setPull(prog,vis);
+    }else{clrD();crossed=false;phase='pulling';}
+    const prog=Math.max(0,Math.min(1,(dy-rs)/Math.max(1,thr-rs))),vis=past?PTR_REVEAL_PX+Math.min(22,(dy-thr)*0.2):prog*PTR_REVEAL_PX;
+    setListT(vis>0?`translate3d(0,${vis.toFixed(1)}px,0)`:'');
   };
-  const onEnd=e=>{const prev=phase,was=act;clrD();phase='idle';gt=null;crossed=false;act=false;if(!was)return;if(e.type==='touchend'&&prev==='ready'&&!refreshing){execute({deferSnap:true});return;}snapBack();};
+  const onEnd=e=>{const prev=phase,was=act;clrD();phase='idle';gt=null;crossed=false;act=false;if(!was)return;snapBack();if(e.type==='touchend'&&prev==='ready'&&!refreshing)execute();};
   surface.addEventListener('touchstart',onStart,{passive:true});surface.addEventListener('touchmove',onMove,{passive:false});surface.addEventListener('touchend',onEnd,{passive:true});surface.addEventListener('touchcancel',onEnd,{passive:true});
-  return{destroy(){surface.removeEventListener('touchstart',onStart);surface.removeEventListener('touchmove',onMove);surface.removeEventListener('touchend',onEnd);surface.removeEventListener('touchcancel',onEnd);clrD();clrM();clearSnap();surface.classList.remove('ptr-surface','ptr-active');ind.remove();msg.remove();},isRefreshing:()=>refreshing,showMessage,trigger:execute};
+  return{destroy(){surface.removeEventListener('touchstart',onStart);surface.removeEventListener('touchmove',onMove);surface.removeEventListener('touchend',onEnd);surface.removeEventListener('touchcancel',onEnd);clrD();clrM();clearSnap();surface.classList.remove('ptr-surface','ptr-active');msg.remove();},isRefreshing:()=>refreshing,showMessage,trigger:execute};
 }
 
-return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_RAMP_START_RATIO,PTR_REVEAL_PX,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
+return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_RAMP_START_RATIO,PTR_REVEAL_PX,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
 modules["src/components/app-walkthrough.js"]=(()=>{// Contextual tour: actual controls stay usable; saving is always an explicit user action.
 function openAppWalkthrough(){
  if(document.querySelector('.walkthrough-coach'))return;
