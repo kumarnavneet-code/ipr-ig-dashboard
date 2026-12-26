@@ -64,8 +64,9 @@ function attachResearchLayout(main){
 
 return {attachResearchLayout};})();
 modules["src/components/pull-to-refresh.js"]=(()=>{// Pull-to-refresh gesture controller, layout-matching skeleton cards, and ID deduplication.
-const PTR_THRESHOLD_PX = 70;
-const PTR_INDICATOR_HEIGHT_PX = 44;
+const PTR_THRESHOLD_PX = 90;
+const PTR_INDICATOR_HEIGHT_PX = 40;
+const PTR_MESSAGE_OFFSET_PX = 32;
 const PTR_LOCK_PX = 8;
 const PTR_SNAP_MS = 220;
 const PTR_MESSAGE_HOLD_MS = 700;
@@ -136,10 +137,11 @@ function dedupeById(items) {
 
 function dampedPullDistance(rawDelta, threshold = PTR_THRESHOLD_PX) {
   if (!Number.isFinite(rawDelta) || rawDelta <= 0) return 0;
-  const clamped = Math.min(rawDelta, 220);
-  const base = threshold * 0.78;
-  if (clamped <= threshold) return clamped * 0.78;
-  return base + Math.min(36, (clamped - threshold) * 0.3);
+  const clamped = Math.min(rawDelta, 240);
+  const ratio = 0.65;
+  const base = threshold * ratio;
+  if (clamped <= threshold) return clamped * ratio;
+  return base + Math.min(32, (clamped - threshold) * 0.25);
 }
 
 function createSkeletonCards(count = 2, doc = document) {
@@ -197,7 +199,7 @@ function attachPullToRefresh({
   indicator.className = 'ptr-indicator';
   indicator.setAttribute('aria-hidden', 'true');
   indicator.dataset.state = 'idle';
-  indicator.innerHTML = `<span class="ptr-pill">${ARROW_SVG}<span class="ptr-label">Pull to refresh</span></span>`;
+  indicator.innerHTML = `<span class="ptr-row">${ARROW_SVG}<span class="ptr-label">Pull to refresh</span></span>`;
   const labelEl = indicator.querySelector('.ptr-label');
 
   const msgEl = doc.createElement('div');
@@ -240,21 +242,43 @@ function attachPullToRefresh({
     if (fadeTimer) { clearTimer(fadeTimer); fadeTimer = 0; }
   };
 
+  const clearListOffset = () => {
+    surface.classList.remove('ptr-message-open', 'ptr-message-closing');
+    if (phase === 'idle') {
+      list.style.transform = '';
+      list.style.willChange = '';
+      if (emptyEl) {
+        emptyEl.style.transform = '';
+        emptyEl.style.willChange = '';
+      }
+    }
+  };
+
   const hideMessageImmediately = () => {
     clearMessageTimers();
     msgEl.classList.remove('is-visible', 'is-fading');
     msgEl.hidden = true;
+    clearListOffset();
   };
 
   const showMessage = (status, customText) => {
     const text = customText || PTR_MESSAGES[status] || PTR_MESSAGES.unchanged;
     clearMessageTimers();
+    if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
+    surface.classList.remove('ptr-snapping', 'ptr-message-closing');
     msgEl.dataset.status = status;
     msgEl.innerHTML = `${getMessageIcon(status)}<span class="ptr-msg-text"></span>`;
     const textEl = msgEl.querySelector('.ptr-msg-text');
     if (textEl) textEl.textContent = text;
     msgEl.classList.remove('is-fading');
     msgEl.hidden = false;
+    surface.classList.add('ptr-message-open');
+    list.style.willChange = 'transform';
+    list.style.transform = `translate3d(0, ${PTR_MESSAGE_OFFSET_PX}px, 0)`;
+    if (emptyEl && !emptyEl.hidden) {
+      emptyEl.style.willChange = 'transform';
+      emptyEl.style.transform = `translate3d(0, ${PTR_MESSAGE_OFFSET_PX}px, 0)`;
+    }
     // Force reflow only when element is connected so transition triggers cleanly.
     if (typeof msgEl.getBoundingClientRect === 'function') msgEl.getBoundingClientRect();
     msgEl.classList.add('is-visible');
@@ -263,10 +287,15 @@ function attachPullToRefresh({
       holdTimer = 0;
       msgEl.classList.remove('is-visible');
       msgEl.classList.add('is-fading');
+      surface.classList.remove('ptr-message-open');
+      surface.classList.add('ptr-message-closing');
+      list.style.transform = 'translate3d(0, 0, 0)';
+      if (emptyEl && !emptyEl.hidden) emptyEl.style.transform = 'translate3d(0, 0, 0)';
       fadeTimer = setTimer(() => {
         fadeTimer = 0;
         msgEl.classList.remove('is-fading');
         msgEl.hidden = true;
+        clearListOffset();
       }, messageFadeMs);
     }, messageHoldMs);
   };
@@ -437,7 +466,7 @@ function attachPullToRefresh({
   };
 }
 
-return {PTR_THRESHOLD_PX,PTR_INDICATOR_HEIGHT_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_MESSAGES,dedupeById,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
+return {PTR_THRESHOLD_PX,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_MESSAGES,dedupeById,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
 modules["src/components/app-walkthrough.js"]=(()=>{// Contextual tour: actual controls stay usable; saving is always an explicit user action.
 function openAppWalkthrough(){
  if(document.querySelector('.walkthrough-coach'))return;
