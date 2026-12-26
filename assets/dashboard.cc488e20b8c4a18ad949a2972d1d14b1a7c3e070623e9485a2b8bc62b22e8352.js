@@ -65,6 +65,11 @@ function attachResearchLayout(main){
 return {attachResearchLayout};})();
 modules["src/components/pull-to-refresh.js"]=(()=>{// Pull-to-refresh gesture controller, layout-matching skeleton cards, and ID deduplication.
 const PTR_THRESHOLD_PX = 90;
+const PTR_VIEWPORT_RATIO = 0.12;
+const PTR_MIN_THRESHOLD_PX = 80;
+const PTR_MAX_THRESHOLD_PX = 130;
+const PTR_DWELL_MS = 150;
+const PTR_COOLDOWN_MS = 20000;
 const PTR_INDICATOR_HEIGHT_PX = 40;
 const PTR_MESSAGE_OFFSET_PX = 32;
 const PTR_LOCK_PX = 8;
@@ -135,13 +140,22 @@ function dedupeById(items) {
   return out;
 }
 
+function computePullThreshold(
+  viewportHeight,
+  { ratio = PTR_VIEWPORT_RATIO, min = PTR_MIN_THRESHOLD_PX, max = PTR_MAX_THRESHOLD_PX } = {}
+) {
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return PTR_THRESHOLD_PX;
+  return Math.round(Math.max(min, Math.min(max, viewportHeight * ratio)));
+}
+
 function dampedPullDistance(rawDelta, threshold = PTR_THRESHOLD_PX) {
   if (!Number.isFinite(rawDelta) || rawDelta <= 0) return 0;
-  const clamped = Math.min(rawDelta, 240);
-  const ratio = 0.65;
+  const clamped = Math.min(rawDelta, 280);
+  const ratio = 0.5;
   const base = threshold * ratio;
   if (clamped <= threshold) return clamped * ratio;
-  return base + Math.min(32, (clamped - threshold) * 0.25);
+  // Heavy rubber-band resistance past threshold so pulls feel deliberate and weighted.
+  return base + Math.min(28, (clamped - threshold) * 0.22);
 }
 
 function createSkeletonCards(count = 2, doc = document) {
@@ -175,7 +189,8 @@ function attachPullToRefresh({
   emptyEl = null,
   feedSection = null,
   onRefresh,
-  threshold = PTR_THRESHOLD_PX,
+  threshold = null,
+  dwellMs = PTR_DWELL_MS,
   messageHoldMs = PTR_MESSAGE_HOLD_MS,
   messageFadeMs = PTR_MESSAGE_FADE_MS,
   doc = typeof document !== 'undefined' ? document : null,
@@ -211,16 +226,22 @@ function attachPullToRefresh({
   surface.prepend(msgEl);
   surface.prepend(indicator);
 
-  let phase = 'idle'; // idle | tracking | rejected | armed | pulling | ready
+  let phase = 'idle'; // idle | tracking | rejected | armed | dwelling | pulling | ready
   let refreshing = false;
   let startX = 0;
   let startY = 0;
   let gestureTarget = null;
+  let activeThreshold = typeof threshold === 'number' ? threshold : PTR_THRESHOLD_PX;
   let crossedThreshold = false;
   let activated = false;
+  let dwellTimer = 0;
   let snapTimer = 0;
   let holdTimer = 0;
   let fadeTimer = 0;
+
+  const clearDwellTimer = () => {
+    if (dwellTimer) { clearTimer(dwellTimer); dwellTimer = 0; }
+  };
 
   const isScrollableAtTop = target => {
     if ((scrollContainer.scrollTop || 0) > 0) return false;
@@ -307,7 +328,7 @@ function attachPullToRefresh({
     if (emptyEl && !emptyEl.hidden) emptyEl.style.transform = pullTransform;
     const indY = Math.min(visual - PTR_INDICATOR_HEIGHT_PX, (visual - PTR_INDICATOR_HEIGHT_PX) * 0.5);
     indicator.style.transform = `translate3d(0, ${indY.toFixed(1)}px, 0)`;
-    indicator.style.opacity = String(Math.min(1, rawDy / (threshold * 0.7)).toFixed(2));
+    indicator.style.opacity = String(Math.min(1, rawDy / Math.max(1, activeThreshold * 0.85)).toFixed(2));
   };
 
   const clearSnapStyles = () => {
@@ -383,15 +404,20 @@ function attachPullToRefresh({
     startX = touch.clientX;
     startY = touch.clientY;
     gestureTarget = target;
+    activeThreshold = typeof threshold === 'number'
+      ? threshold
+      : computePullThreshold(win?.innerHeight || scrollContainer.clientHeight);
     crossedThreshold = false;
     activated = false;
+    clearDwellTimer();
     phase = 'tracking';
   };
 
   const onTouchMove = e => {
     if (phase === 'idle' || phase === 'rejected' || refreshing) return;
     if (!e.touches || e.touches.length !== 1) {
-      if (phase === 'pulling' || phase === 'ready') snapBack();
+      clearDwellTimer();
+      if (activated) snapBack();
       phase = 'idle';
       gestureTarget = null;
       activated = false;
@@ -408,11 +434,12 @@ function attachPullToRefresh({
         return;
       }
       // Lock vertical downward intent to prevent Safari native rubber-band/pull-to-refresh,
-      // but keep the custom UI completely inactive until the user drags past threshold (90px).
+      // while keeping custom UI inactive until the viewport-relative threshold is reached.
       phase = 'armed';
     }
 
     if (dy <= 0) {
+      clearDwellTimer();
       if (activated) {
         indicator.dataset.state = 'idle';
         indicator.setAttribute('aria-hidden', 'true');
@@ -427,7 +454,7 @@ function attachPullToRefresh({
     if (e.cancelable) e.preventDefault();
     const rawDy = Math.max(0, dy);
 
-    if (!activated && rawDy < threshold) {
+    if (!activated && rawDy < activeThreshold) {
       return;
     }
 
@@ -442,26 +469,52 @@ function attachPullToRefresh({
       indicator.style.willChange = 'transform, opacity';
     }
 
-    const ready = rawDy >= threshold;
-    phase = ready ? 'ready' : 'pulling';
-    indicator.dataset.state = phase;
-    indicator.setAttribute('aria-hidden', 'false');
-    if (labelEl) labelEl.textContent = ready ? 'Release to refresh' : 'Pull to refresh';
-    if (ready && !crossedThreshold) {
-      crossedThreshold = true;
-      vibrate(10);
-    } else if (!ready && crossedThreshold) {
+    const pastThreshold = rawDy >= activeThreshold;
+    if (pastThreshold) {
+      if (phase !== 'ready' && phase !== 'dwelling') {
+        phase = dwellMs > 0 ? 'dwelling' : 'ready';
+        indicator.dataset.state = phase === 'ready' ? 'ready' : 'pulling';
+        indicator.setAttribute('aria-hidden', 'false');
+        if (labelEl) labelEl.textContent = phase === 'ready' ? 'Release to refresh' : 'Pull to refresh';
+        if (phase === 'ready' && !crossedThreshold) {
+          crossedThreshold = true;
+          vibrate(10);
+        } else if (phase === 'dwelling') {
+          clearDwellTimer();
+          dwellTimer = setTimer(() => {
+            dwellTimer = 0;
+            if (phase !== 'dwelling' || refreshing) return;
+            phase = 'ready';
+            indicator.dataset.state = 'ready';
+            indicator.setAttribute('aria-hidden', 'false');
+            if (labelEl) labelEl.textContent = 'Release to refresh';
+            if (!crossedThreshold) {
+              crossedThreshold = true;
+              vibrate(10);
+            }
+          }, dwellMs);
+        }
+      }
+    } else {
+      clearDwellTimer();
       crossedThreshold = false;
+      phase = 'pulling';
+      indicator.dataset.state = 'pulling';
+      indicator.setAttribute('aria-hidden', 'false');
+      if (labelEl) labelEl.textContent = 'Pull to refresh';
     }
-    const visual = ready
-      ? PTR_INDICATOR_HEIGHT_PX + 8 + Math.min(34, (rawDy - threshold) * 0.35)
-      : (rawDy / threshold) * (PTR_INDICATOR_HEIGHT_PX + 8);
+
+    // Heavy rubber-band resistance past threshold.
+    const visual = pastThreshold
+      ? PTR_INDICATOR_HEIGHT_PX + 6 + Math.min(28, (rawDy - activeThreshold) * 0.22)
+      : (rawDy / activeThreshold) * (PTR_INDICATOR_HEIGHT_PX + 6);
     setDragTransforms(rawDy, visual);
   };
 
   const onTouchEnd = e => {
     const prevPhase = phase;
     const wasActivated = activated;
+    clearDwellTimer();
     phase = 'idle';
     gestureTarget = null;
     crossedThreshold = false;
@@ -484,6 +537,7 @@ function attachPullToRefresh({
       surface.removeEventListener('touchmove', onTouchMove);
       surface.removeEventListener('touchend', onTouchEnd);
       surface.removeEventListener('touchcancel', onTouchEnd);
+      clearDwellTimer();
       clearMessageTimers();
       clearSnapStyles();
       surface.classList.remove('ptr-surface', 'ptr-active');
@@ -496,7 +550,7 @@ function attachPullToRefresh({
   };
 }
 
-return {PTR_THRESHOLD_PX,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_MESSAGES,dedupeById,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
+return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
 modules["src/components/app-walkthrough.js"]=(()=>{// Contextual tour: actual controls stay usable; saving is always an explicit user action.
 function openAppWalkthrough(){
  if(document.querySelector('.walkthrough-coach'))return;
@@ -4674,7 +4728,7 @@ function applyFeatureFlags(flags, doc = typeof document !== 'undefined' ? docume
 
 return {DEFAULT_FEATURE_FLAGS,resolveFeatureFlags,applyFeatureFlags};})();
 (async()=>{const {attachResearchLayout}=modules["src/components/research-layout.js"];
-const {attachPullToRefresh,createSkeletonCards,dedupeById,PTR_MESSAGES}=modules["src/components/pull-to-refresh.js"];
+const {attachPullToRefresh,createSkeletonCards,dedupeById,PTR_COOLDOWN_MS,PTR_MESSAGES}=modules["src/components/pull-to-refresh.js"];
 const {openAppWalkthrough}=modules["src/components/app-walkthrough.js"];
 const {createConnectedFeed}=modules["src/data/connected-feed.js"];
 const {loadEnginePreview,previewStorage}=modules["src/data/engine-preview.js"];
@@ -4814,12 +4868,15 @@ try {
   document.body.append(toggle);
  }
  initDevBreakToggle(mode);
- let refreshInFlight=null,backoffMs=60000,pollTimer=0;
+ let refreshInFlight=null,backoffMs=60000,pollTimer=0,lastNetworkCheckAt=connected&&!timedOutToCache?Date.now():0;
  const describeConnection=connected?result=>{$('#engine-preview-notice').textContent=result.message;$('#dataset-badge').textContent=result.state==='stale'?'CONNECTED · STALE':'CONNECTED FEED';$('#dataset-description').textContent='Official-source discovery · Partial research coverage';$('#reference-clock').textContent=result.message;for(const card of cards.values())card.setFreshness(result.health,clock());}:null;
  const clearStatusWarning=()=>{if(status.classList.contains('warning')){status.classList.remove('warning');status.setAttribute('role','status');status.textContent='';}};
  function schedulePoll(){if(!connected)return;clearTimeout(pollTimer);pollTimer=setTimeout(()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();else schedulePoll();},backoffMs);}
  async function runFeedRefresh({showSkeletons=false}={}){
   if(refreshInFlight)return showSkeletons?{status:'busy'}:refreshInFlight;
+  if(showSkeletons&&lastNetworkCheckAt>0&&Date.now()-lastNetworkCheckAt<PTR_COOLDOWN_MS){
+   return {status:'unchanged',message:PTR_MESSAGES.unchanged};
+  }
   const listEl=$('#catalogue'),emptyEl=$('#empty');
   const prevSnapshot=JSON.stringify(catalogue.ipos);
   let savedNodes=null,prevEmptyHidden=true,prevShowMoreHidden=true;
@@ -4876,6 +4933,7 @@ try {
       return {status:'error',message:PTR_MESSAGES.error};
      }
      backoffMs=60000;
+     lastNetworkCheckAt=Date.now();
      const nextDeduped=dedupeById(result.catalogue.ipos);
      const hasChanged=Boolean(result.changed)||JSON.stringify(nextDeduped)!==prevSnapshot;
      clearStatusWarning();
@@ -4899,6 +4957,7 @@ try {
       return {status:'error',message:PTR_MESSAGES.error};
      }
      const nextDeduped=dedupeById(nextPreview.catalogue.ipos);
+     lastNetworkCheckAt=Date.now();
      if(JSON.stringify(nextDeduped)!==prevSnapshot){
       applyUpdated({...nextPreview.catalogue,ipos:nextDeduped},!showSkeletons);
       $('#engine-preview-notice').textContent=nextPreview.message;
@@ -4910,6 +4969,7 @@ try {
     const nextCatalogue=await loadCatalogue(mode);
     await settleMinDelay();
     const nextDeduped=dedupeById(nextCatalogue.ipos);
+    lastNetworkCheckAt=Date.now();
     if(JSON.stringify(nextDeduped)!==prevSnapshot){
      applyUpdated({...nextCatalogue,ipos:nextDeduped},!showSkeletons);
      return {status:'updated',message:PTR_MESSAGES.updated};
