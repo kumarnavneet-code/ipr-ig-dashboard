@@ -9,7 +9,7 @@ function attachResearchLayout(main){
  const names=document.createElement('ul');picker.append(label,names);feed.insertBefore(picker,catalogue.closest('.segment-tabpanel')||catalogue);
  let selected=null,signature='',anchor=null,changing=false,frame=0,width=innerWidth,height=innerHeight;
  try{if(location.hash.startsWith('#ipo='))selected=decodeURIComponent(location.hash.slice(5));}catch{}
- const allCards=()=>[...catalogue.querySelectorAll('.ipo-card:not(.skeleton-card)')];
+ const allCards=()=>[...catalogue.querySelectorAll('.ipo-card')];
  const remember=()=>{
   if(changing||width!==innerWidth||height!==innerHeight||feed.hidden||media.matches)return;
   const v=main.getBoundingClientRect();
@@ -63,86 +63,6 @@ function attachResearchLayout(main){
 }
 
 return {attachResearchLayout};})();
-modules["src/components/pull-to-refresh.js"]=(()=>{const PTR_THRESHOLD_PX=90;
-const PTR_VIEWPORT_RATIO=0.12;
-const PTR_MIN_THRESHOLD_PX=80;
-const PTR_MAX_THRESHOLD_PX=130;
-const PTR_DWELL_MS=150;
-const PTR_COOLDOWN_MS=20000;
-const PTR_LOCK_PX=8;
-const PTR_SNAP_MS=240;
-const PTR_MESSAGE_HOLD_MS=700;
-const PTR_MESSAGE_FADE_MS=200;
-const PTR_RAMP_START_RATIO=0.45;
-const PTR_REVEAL_PX=42;
-const PTR_MESSAGES=Object.freeze({updated:'Feed updated',unchanged:"You're all caught up",error:"Couldn't refresh. Try again"});
-const IGNORE='input,textarea,select,[contenteditable="true"],.story-bar,header,.bottom-nav,.dev-break-toggle,dialog,.walkthrough-coach';
-const ICONS={
-  updated:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.5 10.2 2.4 2.4 4.6-4.8"/></svg>',
-  error:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><line x1="10" y1="6.4" x2="10" y2="10.4"/><circle cx="10" cy="13.6" r="0.7" fill="currentColor"/></svg>'
-};
-const SKEL='<div class="sk-head"><span class="sk-block sk-avatar"></span><div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div><span class="sk-block sk-pill"></span><span class="sk-block sk-counter"></span></div><div class="sk-offer"><div class="sk-timeline-row"><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span></div><div class="sk-glance-grid"><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span></div><div class="sk-block sk-split"></div></div><div class="sk-controls"><span class="sk-block sk-step"></span><div class="sk-dots"><span class="sk-block sk-dot sk-dot-active"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div><span class="sk-block sk-step"></span></div><div class="sk-actions"><span class="sk-block sk-icon"></span><span class="sk-block sk-icon"></span><span class="sk-block sk-icon sk-icon-end"></span></div>';
-function dedupeById(items){if(!Array.isArray(items))return[];const seen=new Set(),out=[];for(const it of items){if(!it||typeof it!=='object')continue;if(it.id!==undefined&&it.id!==null){if(seen.has(it.id))continue;seen.add(it.id);}out.push(it);}return out;}
-function computePullThreshold(vh,{ratio=PTR_VIEWPORT_RATIO,min=PTR_MIN_THRESHOLD_PX,max=PTR_MAX_THRESHOLD_PX}={}){return!Number.isFinite(vh)||vh<=0?PTR_THRESHOLD_PX:Math.round(Math.max(min,Math.min(max,vh*ratio)));}
-function dampedPullDistance(raw,threshold=PTR_THRESHOLD_PX){if(!Number.isFinite(raw)||raw<=0)return 0;const c=Math.min(raw,280),b=threshold*0.5;return c<=threshold?c*0.5:b+Math.min(28,(c-threshold)*0.22);}
-function createSkeletonCards(count=2,doc=document){const n=Math.max(1,Math.min(4,Math.floor(count)||2)),nodes=[];for(let i=0;i<n;i++){const li=doc.createElement('li');li.className='ipo-card skeleton-card';li.setAttribute('aria-hidden','true');li.innerHTML=SKEL;nodes.push(li);}if(typeof doc.createDocumentFragment==='function'){const f=doc.createDocumentFragment();f.append(...nodes);return f;}return nodes;}
-function attachPullToRefresh({scrollContainer,surface,list,emptyEl=null,feedSection=null,onRefresh,threshold=null,dwellMs=PTR_DWELL_MS,messageHoldMs=PTR_MESSAGE_HOLD_MS,messageFadeMs=PTR_MESSAGE_FADE_MS,doc=typeof document!=='undefined'?document:null,win=typeof window!=='undefined'?window:null,isBlocked=()=>false,vibrate=ms=>{if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(ms);}catch{}},setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}={}){
-  if(!scrollContainer||!surface||!list||typeof onRefresh!=='function'||!doc)return{destroy(){},isRefreshing:()=>false,showMessage(){},trigger:async()=>null};
-  surface.classList.add('ptr-surface');
-  const msg=doc.createElement('div');msg.className='ptr-message';msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');msg.hidden=true;
-  surface.prepend(msg);
-  let phase='idle',refreshing=false,sx=0,sy=0,gt=null,thr=typeof threshold==='number'?threshold:PTR_THRESHOLD_PX,crossed=false,act=false,dt=0,st=0,ht=0,ft=0;
-  const clrD=()=>{if(dt){clearTimer(dt);dt=0;}},clrM=()=>{if(ht){clearTimer(ht);ht=0;}if(ft){clearTimer(ft);ft=0;}},clrS=()=>{if(st){clearTimer(st);st=0;}};
-  const setListT=(v,wc)=>{list.style.transform=v;if(wc!==undefined)list.style.willChange=wc;if(emptyEl&&!emptyEl.hidden){emptyEl.style.transform=v;if(wc!==undefined)emptyEl.style.willChange=wc;}};
-  const atTop=t=>{if((scrollContainer.scrollTop||0)>0||(list.scrollTop||0)>0)return false;for(let n=t;n&&n!==scrollContainer;n=n.parentElement){if((n.scrollTop||0)>0){const oy=win?.getComputedStyle?.(n)?.overflowY;if(!oy||oy==='auto'||oy==='scroll'||oy==='overlay'){if(n.scrollHeight>n.clientHeight+1||!win?.getComputedStyle)return false;}}}return true;};
-  const hideMsg=()=>{clrM();msg.classList.remove('is-visible','is-fading');msg.hidden=true;};
-  const clearSnap=()=>{clrS();surface.classList.remove('ptr-snapping');setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}};
-  const snapBack=()=>{clrS();surface.classList.remove('ptr-active');surface.classList.add('ptr-snapping');setListT('translate3d(0,0,0)');st=setTimer(clearSnap,PTR_SNAP_MS+20);};
-  const showMessage=(status,custom)=>{
-    if(status==='unchanged'){hideMsg();return;}
-    clrM();msg.dataset.status=status;msg.innerHTML=`${ICONS[status]||''}<span class="ptr-msg-text"></span>`;
-    const te=msg.querySelector('.ptr-msg-text');if(te)te.textContent=custom||PTR_MESSAGES[status]||'';
-    msg.classList.remove('is-fading');msg.hidden=false;
-    const rev=()=>{if(!msg.hidden&&!msg.classList.contains('is-fading'))msg.classList.add('is-visible');};
-    typeof win?.requestAnimationFrame==='function'?win.requestAnimationFrame(rev):rev();
-    ht=setTimer(()=>{ht=0;msg.classList.remove('is-visible');msg.classList.add('is-fading');ft=setTimer(()=>{ft=0;msg.classList.remove('is-fading');msg.hidden=true;},messageFadeMs);},messageHoldMs);
-  };
-  const execute=async()=>{
-    if(refreshing)return null;refreshing=true;hideMsg();
-    try{const res=await Promise.resolve(onRefresh());if(res?.status==='updated'||res?.status==='error')showMessage(res.status,res.message);return res;}
-    catch{const fb={status:'error',message:PTR_MESSAGES.error};showMessage('error',fb.message);return fb;}
-    finally{refreshing=false;}
-  };
-  const armReady=()=>{if(phase!=='dwelling'||refreshing)return;phase='ready';if(!crossed){crossed=true;vibrate(10);}};
-  const onStart=e=>{
-    if(refreshing||feedSection?.hidden||isBlocked()||!e.touches||e.touches.length!==1||e.target?.closest?.(IGNORE)||!atTop(e.target)){phase='idle';return;}
-    const t=e.touches[0];sx=t.clientX;sy=t.clientY;gt=e.target;thr=typeof threshold==='number'?threshold:computePullThreshold(win?.innerHeight||scrollContainer.clientHeight);crossed=false;act=false;clrD();phase='tracking';
-  };
-  const onMove=e=>{
-    if(phase==='idle'||phase==='rejected'||refreshing)return;
-    if(!e.touches||e.touches.length!==1){clrD();if(act)snapBack();phase='idle';gt=null;act=false;return;}
-    const t=e.touches[0],dx=t.clientX-sx,dy=t.clientY-sy;
-    if(phase==='tracking'){if(Math.abs(dx)<PTR_LOCK_PX&&Math.abs(dy)<PTR_LOCK_PX)return;if(dy<=0||Math.abs(dx)>=dy||!atTop(gt)){phase='rejected';return;}phase='armed';}
-    if(dy<=0){clrD();if(act){setListT('');phase='pulling';}else phase='rejected';return;}
-    if(e.cancelable)e.preventDefault();
-    const rs=Math.round(thr*PTR_RAMP_START_RATIO);if(!act&&dy<=rs)return;
-    if(!act){act=true;clrS();hideMsg();surface.classList.remove('ptr-snapping');surface.classList.add('ptr-active');setListT(list.style.transform||'','transform');}
-    const past=dy>=thr;
-    if(past){
-      if(phase!=='ready'&&phase!=='dwelling'){
-        phase=dwellMs>0?'dwelling':'ready';
-        if(phase==='ready'&&!crossed){crossed=true;vibrate(10);}else if(phase==='dwelling'){clrD();dt=setTimer(()=>{dt=0;armReady();},dwellMs);}
-      }
-    }else{clrD();crossed=false;phase='pulling';}
-    const prog=Math.max(0,Math.min(1,(dy-rs)/Math.max(1,thr-rs))),vis=past?PTR_REVEAL_PX+Math.min(22,(dy-thr)*0.2):prog*PTR_REVEAL_PX;
-    setListT(vis>0?`translate3d(0,${vis.toFixed(1)}px,0)`:'');
-  };
-  const onEnd=e=>{const prev=phase,was=act;clrD();phase='idle';gt=null;crossed=false;act=false;if(!was)return;snapBack();if(e.type==='touchend'&&prev==='ready'&&!refreshing)execute();};
-  surface.addEventListener('touchstart',onStart,{passive:true});surface.addEventListener('touchmove',onMove,{passive:false});surface.addEventListener('touchend',onEnd,{passive:true});surface.addEventListener('touchcancel',onEnd,{passive:true});
-  return{destroy(){surface.removeEventListener('touchstart',onStart);surface.removeEventListener('touchmove',onMove);surface.removeEventListener('touchend',onEnd);surface.removeEventListener('touchcancel',onEnd);clrD();clrM();clearSnap();surface.classList.remove('ptr-surface','ptr-active');msg.remove();},isRefreshing:()=>refreshing,showMessage,trigger:execute};
-}
-
-return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_RAMP_START_RATIO,PTR_REVEAL_PX,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
 modules["src/components/app-walkthrough.js"]=(()=>{// Contextual tour: actual controls stay usable; saving is always an explicit user action.
 function openAppWalkthrough(){
  if(document.querySelector('.walkthrough-coach'))return;
@@ -4320,7 +4240,6 @@ function applyFeatureFlags(flags, doc = typeof document !== 'undefined' ? docume
 
 return {DEFAULT_FEATURE_FLAGS,resolveFeatureFlags,applyFeatureFlags};})();
 (async()=>{const {attachResearchLayout}=modules["src/components/research-layout.js"];
-const {attachPullToRefresh,createSkeletonCards,dedupeById,PTR_COOLDOWN_MS,PTR_MESSAGES}=modules["src/components/pull-to-refresh.js"];
 const {openAppWalkthrough}=modules["src/components/app-walkthrough.js"];
 const {createConnectedFeed}=modules["src/data/connected-feed.js"];
 const {loadEnginePreview,previewStorage}=modules["src/data/engine-preview.js"];
@@ -4369,7 +4288,7 @@ try {
  };
  const NETWORK_TIMEOUT_MS=2000;
  const readCachedSchema=()=>{try{const raw=isolatedStorage?.getItem(SCHEMA_CACHE_KEY);return raw?JSON.parse(raw):null;}catch{return null;}};
- const renderSkeletons=(count=2)=>{const list=$('#catalogue');if(!list)return;list.setAttribute('aria-busy','true');list.replaceChildren(createSkeletonCards(count,document));};
+ const renderSkeletons=()=>{const list=$('#catalogue');if(!list)return;const cardHtml='<div class="sk-head"><span class="sk-block sk-avatar"></span><div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div><span class="sk-block sk-pill"></span></div><div class="sk-block sk-timeline"></div><div class="sk-block sk-glance"></div><div class="sk-block sk-split"></div><div class="sk-dots"><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div><div class="sk-actions"><span class="sk-block sk-icon"></span><span class="sk-block sk-icon"></span><span class="sk-block sk-icon sk-icon-end"></span></div>';const frag=document.createDocumentFragment();for(let i=0;i<2;i++){const li=document.createElement('li');li.className='ipo-card skeleton-card';li.setAttribute('aria-hidden','true');li.innerHTML=cardHtml;frag.append(li);}list.setAttribute('aria-busy','true');list.replaceChildren(frag);};
  const cachedInitial=connected?.readCached()||null;
  const cachedSchema=readCachedSchema();
  let timedOutToCache=false;
@@ -4402,9 +4321,9 @@ try {
   }
   $('#catalogue-mode').value=mode;
   $('#catalogue-mode').onchange=()=>{const url=new URL(location.href);url.searchParams.set('catalogue',$('#catalogue-mode').value);url.hash='';location.href=url.href;};
- }$('#engine-preview-notice').hidden=!['preview','live'].includes(mode);const preview=mode==='preview'?await loadEnginePreview():null;const catalogue=initial?.catalogue||(preview?preview.catalogue:await loadCatalogue(mode));catalogue.ipos=dedupeById(catalogue.ipos);const store=createRecordStore({schema,catalogue,...(['preview','live'].includes(mode)?{storage:isolatedStorage}:{})});const alertStore=flags.allotmentAlerts?createAlertStore(['preview','live'].includes(mode)?{storage:isolatedStorage}:{}):null;const clock=()=>catalogue.mode==='demo'?catalogue.referenceAt:new Date().toISOString();
+ }$('#engine-preview-notice').hidden=!['preview','live'].includes(mode);const preview=mode==='preview'?await loadEnginePreview():null;const catalogue=initial?.catalogue||(preview?preview.catalogue:await loadCatalogue(mode));const store=createRecordStore({schema,catalogue,...(['preview','live'].includes(mode)?{storage:isolatedStorage}:{})});const alertStore=flags.allotmentAlerts?createAlertStore(['preview','live'].includes(mode)?{storage:isolatedStorage}:{}):null;const clock=()=>catalogue.mode==='demo'?catalogue.referenceAt:new Date().toISOString();
  if(catalogue.mode==='demo')$('#reference-clock').textContent=`Fixed demo clock: ${formatDate(catalogue.referenceAt)} · Catalogue updated ${formatDate(catalogue.updatedAt)}`;else{$('#dataset-badge').textContent='HISTORICAL REFERENCE';$('#dataset-description').textContent=catalogue.datasetLabel||'2024 IPOs · No live market data';$('#reference-clock').textContent=`Sources reflect historical observations · Source review ${new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric'}).format(new Date(catalogue.reviewedAt||catalogue.updatedAt))} · Historical figures are not current fundamentals · Lifecycle uses current IST time`;}
- let researchLayout;const cards=new Map();const feed=$('#feed-section'),records=$('#records-section');const announce=(message,type='info')=>{status.textContent=message;if(type==='error'||type==='warning')toast.error(message);};let storyFilter='all';let isSkeletonRefresh=false;let activeSegment=normalizeSegment(new URL(location.href).searchParams.get('segment'));const social=createSocialStore(isolatedStorage);
+ let researchLayout;const cards=new Map();const feed=$('#feed-section'),records=$('#records-section');const announce=(message,type='info')=>{status.textContent=message;if(type==='error'||type==='warning')toast.error(message);};let storyFilter='all';let activeSegment=normalizeSegment(new URL(location.href).searchParams.get('segment'));const social=createSocialStore(isolatedStorage);
  function updateSegmentOutline(){const bar=document.querySelector('.section-heading.segment-tabs-bar'),svg=bar?.querySelector('.segment-tabs-outline'),fillPath=svg?.querySelector('.segment-outline-fill'),strokePath=svg?.querySelector('.segment-outline-stroke'),tab=bar?.querySelector('.segment-tab[aria-selected="true"]');if(!bar||!svg||!fillPath||!strokePath||!tab)return;const W=bar.clientWidth,H=bar.clientHeight;if(W<=0||H<=0||tab.offsetWidth<=0)return;const br=bar.getBoundingClientRect(),tr=tab.getBoundingClientRect();const tLeft=tab.offsetParent===bar?tab.offsetLeft:tr.left-br.left,tTop=tab.offsetParent===bar?tab.offsetTop:tr.top-br.top,tW=tab.offsetParent===bar?tab.offsetWidth:tr.width;const x0=Math.round(tLeft)+0.5,x1=Math.round(tLeft+tW)-0.5,yt=Math.max(0.5,Math.round(tTop)+0.5),yb=H-0.5,R=Math.max(6,Math.min(17,Math.floor((yb-yt)/2),Math.floor(x0-1),Math.floor((x1-x0)/2-1)));const yEarTop=yb-R,yDomeBot=yt+R;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);const arch=`A ${R} ${R} 0 0 0 ${x0} ${yEarTop} L ${x0} ${yDomeBot} A ${R} ${R} 0 0 1 ${x0+R} ${yt} L ${x1-R} ${yt} A ${R} ${R} 0 0 1 ${x1} ${yDomeBot} L ${x1} ${yEarTop} A ${R} ${R} 0 0 0 ${x1+R} ${yb}`;strokePath.setAttribute('d',`M 0 ${yb} L ${x0-R} ${yb} ${arch} L ${W} ${yb}`);fillPath.setAttribute('d',`M ${x0-R} ${H} L ${x0-R} ${yb} ${arch} L ${x1+R} ${H} Z`);}
  function syncSegmentTabs(){document.body.dataset.segmentTheme=activeSegment;document.querySelectorAll('[data-segment]').forEach(tab=>{const sel=tab.dataset.segment===activeSegment;tab.setAttribute('aria-selected',String(sel));tab.tabIndex=sel?0:-1;if(sel)$('#segment-tabpanel')?.setAttribute('aria-labelledby',tab.id);});document.querySelectorAll('[data-finder-segment]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.finderSegment===activeSegment)));const heading=$('#feed-heading'),issuesHeading=$('#feed-issues-heading');if(heading)heading.textContent=activeSegment==='sme'?'SME feed':'Mainboard feed';if(issuesHeading)issuesHeading.textContent=activeSegment==='sme'?'SME issues':'Mainboard issues';updateSegmentOutline();}
  function setSegment(nextSegment,{openFeed=false}={}){activeSegment=normalizeSegment(nextSegment);syncSegmentTabs();if(openFeed){navigate('feed');$('#main')?.scrollTo({top:0,behavior:'instant'});}filter();}
@@ -4438,7 +4357,7 @@ try {
  function updateAllStoryRings(scopedIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment))){const now=clock();updateStoryRing('story-walkthrough',1);updateStoryRing('story-all',scopedIpos.length);updateStoryRing('story-closing',scopedIpos.filter(i=>matchesStory(i,'closing',now)).length);updateStoryRing('story-upcoming',scopedIpos.filter(i=>matchesStory(i,'upcoming',now)).length);updateStoryRing('story-open',scopedIpos.filter(i=>matchesStory(i,'open',now)).length);updateStoryRing('story-allotment',scopedIpos.filter(i=>matchesStory(i,'allotment',now)).length);updateStoryRing('story-listing',scopedIpos.filter(i=>matchesStory(i,'listing',now)).length);}
  const PAGE_SIZE=30;let visibleLimit=PAGE_SIZE;const showMoreBtn=document.createElement('button');showMoreBtn.type='button';showMoreBtn.className='feed-show-more';showMoreBtn.hidden=true;$('#catalogue').after(showMoreBtn);
  showMoreBtn.onclick=()=>{visibleLimit+=PAGE_SIZE;filter({keepLimit:true});};
- function filter({keepLimit=false}={}){if(isSkeletonRefresh)return;if(!keepLimit)visibleLimit=PAGE_SIZE;const ordered=sortFeed(catalogue.ipos,clock());if(ordered.some((ipo,i)=>$('#catalogue').children[i]!==cards.get(ipo.id)))for(const ipo of ordered)$('#catalogue').append(cards.get(ipo.id));const query=$('#search').value.trim().toLocaleLowerCase();const stage=$('#lifecycle-filter').value;const segmentIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment));let count=0,shown=0;for(const ipo of ordered){const card=cards.get(ipo.id);const match=matchesSegment(ipo,activeSegment)&&ipo.issuer.toLocaleLowerCase().includes(query)&&(stage==='all'||card.dataset.lifecycle===stage)&&matchesStory(ipo,storyFilter,clock());if(match)count++;const show=match&&shown<visibleLimit;if(show)shown++;card.hidden=!show;}showMoreBtn.hidden=shown>=count;if(!showMoreBtn.hidden)showMoreBtn.textContent=`Show more IPOs (${count-shown} more)`;document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stage===stage)));syncSegmentTabs();$('#count').textContent=`${count} of ${segmentIpos.length} issues`;$('#empty').hidden=count!==0;const emptyMsg=$('#empty-message'),emptyActions=$('#empty-actions');if(emptyMsg)emptyMsg.textContent=catalogue.previewScope==='current'?`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in the available source coverage. Other sources or event dates are unverified; this does not establish that no IPOs exist.`:`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in this catalogue.`;if(emptyActions){emptyActions.replaceChildren();if(count===0){if(query||stage!=='all'||storyFilter!=='all'){const resetBtn=document.createElement('button');resetBtn.type='button';resetBtn.id='empty-reset';resetBtn.textContent='Reset filters';resetBtn.onclick=()=>resetFeed();emptyActions.append(resetBtn);}const otherSeg=activeSegment==='sme'?'mainboard':'sme';if(catalogue.ipos.some(i=>matchesSegment(i,otherSeg))){const switchBtn=document.createElement('button');switchBtn.type='button';switchBtn.textContent=otherSeg==='sme'?'Switch to SME':'Switch to Mainboard';switchBtn.onclick=()=>setSegment(otherSeg,{openFeed:true});emptyActions.append(switchBtn);}}}$('#finder-results').textContent=`Show ${count} ${count===1?'IPO':'IPOs'}`;document.querySelectorAll('.story:not(#story-walkthrough)').forEach(button=>button.setAttribute('aria-pressed',String(button.id===({closing:'story-closing',allotment:'story-allotment',listing:'story-listing'}[storyFilter]||(stage==='open'?'story-open':stage==='upcoming'?'story-upcoming':'story-all')))));suggestions?.update(segmentIpos);researchLayout?.refresh();updateAllStoryRings(segmentIpos);}
+ function filter({keepLimit=false}={}){if(!keepLimit)visibleLimit=PAGE_SIZE;const ordered=sortFeed(catalogue.ipos,clock());if(ordered.some((ipo,i)=>$('#catalogue').children[i]!==cards.get(ipo.id)))for(const ipo of ordered)$('#catalogue').append(cards.get(ipo.id));const query=$('#search').value.trim().toLocaleLowerCase();const stage=$('#lifecycle-filter').value;const segmentIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment));let count=0,shown=0;for(const ipo of ordered){const card=cards.get(ipo.id);const match=matchesSegment(ipo,activeSegment)&&ipo.issuer.toLocaleLowerCase().includes(query)&&(stage==='all'||card.dataset.lifecycle===stage)&&matchesStory(ipo,storyFilter,clock());if(match)count++;const show=match&&shown<visibleLimit;if(show)shown++;card.hidden=!show;}showMoreBtn.hidden=shown>=count;if(!showMoreBtn.hidden)showMoreBtn.textContent=`Show more IPOs (${count-shown} more)`;document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stage===stage)));syncSegmentTabs();$('#count').textContent=`${count} of ${segmentIpos.length} issues`;$('#empty').hidden=count!==0;const emptyMsg=$('#empty-message'),emptyActions=$('#empty-actions');if(emptyMsg)emptyMsg.textContent=catalogue.previewScope==='current'?`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in the available source coverage. Other sources or event dates are unverified; this does not establish that no IPOs exist.`:`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in this catalogue.`;if(emptyActions){emptyActions.replaceChildren();if(count===0){if(query||stage!=='all'||storyFilter!=='all'){const resetBtn=document.createElement('button');resetBtn.type='button';resetBtn.id='empty-reset';resetBtn.textContent='Reset filters';resetBtn.onclick=()=>resetFeed();emptyActions.append(resetBtn);}const otherSeg=activeSegment==='sme'?'mainboard':'sme';if(catalogue.ipos.some(i=>matchesSegment(i,otherSeg))){const switchBtn=document.createElement('button');switchBtn.type='button';switchBtn.textContent=otherSeg==='sme'?'Switch to SME':'Switch to Mainboard';switchBtn.onclick=()=>setSegment(otherSeg,{openFeed:true});emptyActions.append(switchBtn);}}}$('#finder-results').textContent=`Show ${count} ${count===1?'IPO':'IPOs'}`;document.querySelectorAll('.story:not(#story-walkthrough)').forEach(button=>button.setAttribute('aria-pressed',String(button.id===({closing:'story-closing',allotment:'story-allotment',listing:'story-listing'}[storyFilter]||(stage==='open'?'story-open':stage==='upcoming'?'story-upcoming':'story-all')))));suggestions?.update(segmentIpos);researchLayout?.refresh();updateAllStoryRings(segmentIpos);}
  function refreshSaved(){const records=store.getState().records;for(const [id,card]of cards){const rec=records.find(r=>r.ipoId===id);card.setSaved(store.isSaved(id),rec?isApplied(rec):false);}syncAllotmentAlerts(false);const warning=store.getWarning();$('#storage-warning').hidden=!warning;$('#storage-warning').textContent=warning||'';}
  function syncAllotmentAlerts(notifyNew=false){if(!alertStore)return;try{const {added}=alertStore.syncConfirmedAllotments(catalogue,store.getState().records,clock());if(notifyNew&&added.length){toast.info(added.length===1?`Allotment out: ${added[0].issuer}`:`${added.length} allotments published`,{description:'Official registrar link logged in My tracker',action:{label:'My Tracker →',onClick:()=>$('#records-nav').click()}});}}catch{/* Alert history warning is displayed inside My tracker. */}}
  syncAllotmentAlerts(false);
@@ -4460,130 +4379,8 @@ try {
   document.body.append(toggle);
  }
  initDevBreakToggle(mode);
- let refreshInFlight=null,backoffMs=60000,pollTimer=0,lastNetworkCheckAt=connected&&!timedOutToCache?Date.now():0;
- const describeConnection=connected?result=>{$('#engine-preview-notice').textContent=result.message;$('#dataset-badge').textContent=result.state==='stale'?'CONNECTED · STALE':'CONNECTED FEED';$('#dataset-description').textContent='Official-source discovery · Partial research coverage';$('#reference-clock').textContent=result.message;for(const card of cards.values())card.setFreshness(result.health,clock());}:null;
- const clearStatusWarning=()=>{if(status.classList.contains('warning')){status.classList.remove('warning');status.setAttribute('role','status');status.textContent='';}};
- function schedulePoll(){if(!connected)return;clearTimeout(pollTimer);pollTimer=setTimeout(()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();else schedulePoll();},backoffMs);}
- async function runFeedRefresh({showSkeletons=false}={}){
-  if(refreshInFlight)return showSkeletons?{status:'busy'}:refreshInFlight;
-  if(showSkeletons&&lastNetworkCheckAt>0&&Date.now()-lastNetworkCheckAt<PTR_COOLDOWN_MS){
-   return {status:'unchanged',message:PTR_MESSAGES.unchanged};
-  }
-  const listEl=$('#catalogue'),emptyEl=$('#empty');
-  const prevSnapshot=JSON.stringify(catalogue.ipos);
-  let savedNodes=null,prevEmptyHidden=true,prevShowMoreHidden=true;
-  if(showSkeletons){
-   isSkeletonRefresh=true;
-   savedNodes=[...listEl.children];
-   prevEmptyHidden=emptyEl.hidden;
-   prevShowMoreHidden=showMoreBtn.hidden;
-   emptyEl.hidden=true;
-   showMoreBtn.hidden=true;
-   const visibleCount=savedNodes.filter(node=>!node.hidden).length;
-   renderSkeletons(Math.max(1,Math.min(3,visibleCount||2)));
-  }
-  const restorePrevious=()=>{
-   isSkeletonRefresh=false;
-   if(savedNodes){
-    listEl.setAttribute('aria-busy','false');
-    listEl.replaceChildren(...savedNodes);
-    emptyEl.hidden=prevEmptyHidden;
-    showMoreBtn.hidden=prevShowMoreHidden;
-   }
-  };
-  const applyUpdated=(nextCatalogue,preserveScrollAnchor)=>{
-   const anchor=preserveScrollAnchor?[...cards.values()].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>$('#main').getBoundingClientRect().top):null;
-   const anchorId=anchor?.id,top=anchor?.getBoundingClientRect().top;
-   const deduped=dedupeById(nextCatalogue.ipos);
-   Object.assign(catalogue,nextCatalogue,{ipos:deduped});
-   isSkeletonRefresh=false;
-   listEl.setAttribute('aria-busy','false');
-   if(showSkeletons){
-    renderCards();
-   }else{
-    updateCards(catalogue.ipos);
-   }
-   suggestions.update(catalogue.ipos);
-   syncAllotmentAlerts(true);
-   recordsPanel.refresh();
-   refreshSaved();
-   filter({keepLimit:true});
-   const replacement=anchorId&&document.getElementById(anchorId);
-   if(replacement)$('#main').scrollBy(0,replacement.getBoundingClientRect().top-top);
-  };
-  const task=(async()=>{
-   const startedAt=Date.now();
-   const settleMinDelay=async()=>{if(showSkeletons){const rem=280-(Date.now()-startedAt);if(rem>0)await new Promise(r=>setTimeout(r,rem));}};
-   try{
-    if(connected){
-     const result=await connected.poll();
-     await settleMinDelay();
-     if(result?.error||result?.state==='unavailable'||!result?.catalogue){
-      restorePrevious();
-      backoffMs=Math.min(300000,backoffMs*2);
-      if(result)describeConnection(result);
-      return {status:'error',message:PTR_MESSAGES.error};
-     }
-     backoffMs=60000;
-     lastNetworkCheckAt=Date.now();
-     const nextDeduped=dedupeById(result.catalogue.ipos);
-     const hasChanged=Boolean(result.changed)||JSON.stringify(nextDeduped)!==prevSnapshot;
-     clearStatusWarning();
-     if(hasChanged){
-      applyUpdated({...result.catalogue,ipos:nextDeduped},!showSkeletons);
-      describeConnection(result);
-      announce('Connected feed updated: '+catalogue.ipos.length+' IPOs.');
-      return {status:'updated',message:PTR_MESSAGES.updated};
-     }
-     restorePrevious();
-     describeConnection(result);
-     for(const card of cards.values())card.updateLifecycle(clock());
-     if(showSkeletons)filter({keepLimit:true});
-     return {status:'unchanged',message:PTR_MESSAGES.unchanged};
-    }
-    if(mode==='preview'){
-     const nextPreview=await loadEnginePreview();
-     await settleMinDelay();
-     if(!nextPreview?.previewLoaded||!nextPreview.catalogue){
-      restorePrevious();
-      return {status:'error',message:PTR_MESSAGES.error};
-     }
-     const nextDeduped=dedupeById(nextPreview.catalogue.ipos);
-     lastNetworkCheckAt=Date.now();
-     if(JSON.stringify(nextDeduped)!==prevSnapshot){
-      applyUpdated({...nextPreview.catalogue,ipos:nextDeduped},!showSkeletons);
-      $('#engine-preview-notice').textContent=nextPreview.message;
-      return {status:'updated',message:PTR_MESSAGES.updated};
-     }
-     restorePrevious();
-     return {status:'unchanged',message:PTR_MESSAGES.unchanged};
-    }
-    const nextCatalogue=await loadCatalogue(mode);
-    await settleMinDelay();
-    const nextDeduped=dedupeById(nextCatalogue.ipos);
-    lastNetworkCheckAt=Date.now();
-    if(JSON.stringify(nextDeduped)!==prevSnapshot){
-     applyUpdated({...nextCatalogue,ipos:nextDeduped},!showSkeletons);
-     return {status:'updated',message:PTR_MESSAGES.updated};
-    }
-    restorePrevious();
-    return {status:'unchanged',message:PTR_MESSAGES.unchanged};
-   }catch{
-    await settleMinDelay();
-    restorePrevious();
-    if(connected)backoffMs=Math.min(300000,backoffMs*2);
-    return {status:'error',message:PTR_MESSAGES.error};
-   }finally{
-    isSkeletonRefresh=false;
-    refreshInFlight=null;
-    schedulePoll();
-   }
-  })();
-  refreshInFlight=task;
-  return task;
- }
- async function refreshFeed(){return runFeedRefresh({showSkeletons:false});}
  if(connected){
+  function describeConnection(result){$('#engine-preview-notice').textContent=result.message;$('#dataset-badge').textContent=result.state==='stale'?'CONNECTED · STALE':'CONNECTED FEED';$('#dataset-description').textContent='Official-source discovery · Partial research coverage';$('#reference-clock').textContent=result.message;for(const card of cards.values())card.setFreshness(result.health,clock());}
   describeConnection(initial);
   if(timedOutToCache){
    status.textContent=initial.message;
@@ -4593,23 +4390,41 @@ try {
   }else{
    announce('Connected feed loaded: '+catalogue.ipos.length+' IPOs from available official sources.');
   }
+  let refreshInFlight=null,backoffMs=60000,pollTimer=0;
+  function schedulePoll(){clearTimeout(pollTimer);pollTimer=setTimeout(()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();else schedulePoll();},backoffMs);}
+  async function refreshFeed(){
+   if(refreshInFlight)return refreshInFlight;
+   refreshInFlight=(async()=>{
+    try{
+     const result=await connected.poll();
+     if(result.changed&&result.catalogue){
+      const anchor=[...cards.values()].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>$('#main').getBoundingClientRect().top);
+      const anchorId=anchor?.id,top=anchor?.getBoundingClientRect().top;
+      Object.assign(catalogue,result.catalogue);
+      updateCards(catalogue.ipos);
+      suggestions.update(catalogue.ipos);
+      syncAllotmentAlerts(true);
+      recordsPanel.refresh();
+      refreshSaved();
+      filter();
+      const replacement=anchorId&&document.getElementById(anchorId);
+      if(replacement)$('#main').scrollBy(0,replacement.getBoundingClientRect().top-top);
+      announce('Connected feed updated: '+catalogue.ipos.length+' IPOs.');
+     }
+     backoffMs=result.error||result.state==='unavailable'?Math.min(300000,backoffMs*2):60000;
+     describeConnection(result);
+    }finally{refreshInFlight=null;schedulePoll();}
+   })();
+   return refreshInFlight;
+  }
   schedulePoll();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();});
  }
- attachPullToRefresh({
-  scrollContainer:main,
-  surface:$('#segment-tabpanel'),
-  list:$('#catalogue'),
-  emptyEl:$('#empty'),
-  feedSection:feed,
-  isBlocked:()=>finder.open||Boolean(document.querySelector('dialog[open],.walkthrough-coach')),
-  onRefresh:()=>runFeedRefresh({showSkeletons:true})
- });
  window.addEventListener('storage',e=>{
   if(!e.key||e.key.endsWith('ipo-radar.records.v1'))store.syncFromStorage?.();
   if(!e.key||e.key.endsWith('ipo-wise.alerts.v1'))alertStore?.syncFromStorage?.();
   if(!e.key||e.key.endsWith('ipo-radar.personal-social.v1')){social.syncFromStorage?.();for(const [id,card] of cards)card.setSocial(social.get(id));}
  });
- if(catalogue.mode!=='demo')setInterval(()=>{if(document.hidden||isSkeletonRefresh)return;for(const card of cards.values())card.updateLifecycle(clock());if(!finder.open)filter({keepLimit:true});},60000);
+ if(catalogue.mode!=='demo')setInterval(()=>{if(document.hidden)return;for(const card of cards.values())card.updateLifecycle(clock());if(!finder.open)filter({keepLimit:true});},60000);
 } catch(error) {$('#catalogue')?.setAttribute('aria-busy','false');$('#catalogue')?.replaceChildren();status.textContent="Couldn't load the latest IPO feed. Check your connection and try again.";status.setAttribute('role','alert');status.classList.add('warning');const retry=document.createElement('button');retry.type='button';retry.className='feed-retry-btn';retry.textContent='Retry feed connection';retry.onclick=()=>{retry.disabled=true;retry.textContent='Retrying…';location.reload();};status.append(' ',retry);}
 })();
