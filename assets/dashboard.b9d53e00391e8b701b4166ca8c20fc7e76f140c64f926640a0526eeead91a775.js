@@ -211,12 +211,13 @@ function attachPullToRefresh({
   surface.prepend(msgEl);
   surface.prepend(indicator);
 
-  let phase = 'idle'; // idle | tracking | rejected | pulling | ready
+  let phase = 'idle'; // idle | tracking | rejected | armed | pulling | ready
   let refreshing = false;
   let startX = 0;
   let startY = 0;
   let gestureTarget = null;
   let crossedThreshold = false;
+  let activated = false;
   let snapTimer = 0;
   let holdTimer = 0;
   let fadeTimer = 0;
@@ -383,6 +384,7 @@ function attachPullToRefresh({
     startY = touch.clientY;
     gestureTarget = target;
     crossedThreshold = false;
+    activated = false;
     phase = 'tracking';
   };
 
@@ -392,6 +394,7 @@ function attachPullToRefresh({
       if (phase === 'pulling' || phase === 'ready') snapBack();
       phase = 'idle';
       gestureTarget = null;
+      activated = false;
       return;
     }
     const touch = e.touches[0];
@@ -404,6 +407,32 @@ function attachPullToRefresh({
         phase = 'rejected';
         return;
       }
+      // Lock vertical downward intent to prevent Safari native rubber-band/pull-to-refresh,
+      // but keep the custom UI completely inactive until the user drags past threshold (90px).
+      phase = 'armed';
+    }
+
+    if (dy <= 0) {
+      if (activated) {
+        indicator.dataset.state = 'idle';
+        indicator.setAttribute('aria-hidden', 'true');
+        setDragTransforms(0, 0);
+        phase = 'pulling';
+      } else {
+        phase = 'rejected';
+      }
+      return;
+    }
+
+    if (e.cancelable) e.preventDefault();
+    const rawDy = Math.max(0, dy);
+
+    if (!activated && rawDy < threshold) {
+      return;
+    }
+
+    if (!activated) {
+      activated = true;
       if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
       hideMessageImmediately();
       surface.classList.remove('ptr-snapping');
@@ -411,12 +440,8 @@ function attachPullToRefresh({
       list.style.willChange = 'transform';
       if (emptyEl && !emptyEl.hidden) emptyEl.style.willChange = 'transform';
       indicator.style.willChange = 'transform, opacity';
-      phase = 'pulling';
     }
 
-    if (dy > 0 && e.cancelable) e.preventDefault();
-    const rawDy = Math.max(0, dy);
-    const visual = dampedPullDistance(rawDy, threshold);
     const ready = rawDy >= threshold;
     phase = ready ? 'ready' : 'pulling';
     indicator.dataset.state = phase;
@@ -428,15 +453,20 @@ function attachPullToRefresh({
     } else if (!ready && crossedThreshold) {
       crossedThreshold = false;
     }
+    const visual = ready
+      ? PTR_INDICATOR_HEIGHT_PX + 8 + Math.min(34, (rawDy - threshold) * 0.35)
+      : (rawDy / threshold) * (PTR_INDICATOR_HEIGHT_PX + 8);
     setDragTransforms(rawDy, visual);
   };
 
   const onTouchEnd = e => {
     const prevPhase = phase;
+    const wasActivated = activated;
     phase = 'idle';
     gestureTarget = null;
     crossedThreshold = false;
-    if (prevPhase !== 'pulling' && prevPhase !== 'ready') return;
+    activated = false;
+    if (!wasActivated) return;
     snapBack();
     if (e.type === 'touchend' && prevPhase === 'ready' && !refreshing) {
       executeRefresh();
