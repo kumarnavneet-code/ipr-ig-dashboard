@@ -435,7 +435,16 @@ function createConnectedFeed({fetcher=fetch,cryptoProvider=globalThis.crypto,bas
    `Connected official-source feed · Information last changed ${checked} IST. ${result.error?'Refresh failed; retaining last valid data. ':stale?(health?'Collection is overdue; retaining last valid data. ':'Source snapshot is over 24 hours old; retaining last valid data. '):''}Checking for updates every minute. Source timestamps and collection checks are shown separately; coverage remains partial.`):
    'Connected feed unavailable. No historical or fictional data has been substituted. '+(result.error||'')};
  }
- return {poll(){if(!pending)pending=read().catch(error=>{consecutiveFailures++;const current=client?.getCurrent();const fallback=current?.catalogue||readFeedSnapshot(lastSchema||readCachedSchema());return {state:fallback?'stale':'unavailable',offlineCached:!current&&Boolean(fallback),consecutiveFailures,catalogue:fallback,message:(fallback?'Connected feed unavailable offline; showing cached snapshot. ':'Connected feed refresh failed. ')+error.message};}).finally(()=>{pending=null;});return pending;}};
+ return {
+  readCached(){
+   const schema=lastSchema||readCachedSchema();
+   const catalogue=schema?readFeedSnapshot(schema):readFeedSnapshot(null);
+   if(!catalogue)return null;
+   const checked=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(catalogue.updatedAt));
+   return {state:'stale',changed:false,offlineCached:true,consecutiveFailures,catalogue,health:null,message:`Network is slow or unreachable · Showing last cached data from ${checked} IST. Live figures may be outdated; saved watchlist and My tracker remain available.`};
+  },
+  poll(){if(!pending)pending=read().catch(error=>{consecutiveFailures++;const current=client?.getCurrent();const fallback=current?.catalogue||readFeedSnapshot(lastSchema||readCachedSchema());return {state:fallback?'stale':'unavailable',offlineCached:!current&&Boolean(fallback),consecutiveFailures,catalogue:fallback,message:(fallback?'Connected feed unavailable offline; showing cached snapshot. ':'Connected feed refresh failed. ')+error.message};}).finally(()=>{pending=null;});return pending;}
+ };
 }
 
 return {FEED_CACHE_KEY,FEED_SCHEMA_CACHE_KEY,createConnectedFeed};})();
@@ -4277,7 +4286,34 @@ try {
    throw error;
   }
  };
- const [initial,schema]=await Promise.all([connected?connected.poll():Promise.resolve(null),readSchema()]);
+ const NETWORK_TIMEOUT_MS=2000;
+ const readCachedSchema=()=>{try{const raw=isolatedStorage?.getItem(SCHEMA_CACHE_KEY);return raw?JSON.parse(raw):null;}catch{return null;}};
+ const renderSkeletons=()=>{const list=$('#catalogue');if(!list)return;const cardHtml='<div class="sk-head"><span class="sk-block sk-avatar"></span><div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div><span class="sk-block sk-pill"></span></div><div class="sk-block sk-timeline"></div><div class="sk-block sk-glance"></div><div class="sk-block sk-split"></div><div class="sk-dots"><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div><div class="sk-actions"><span class="sk-block sk-icon"></span><span class="sk-block sk-icon"></span><span class="sk-block sk-icon sk-icon-end"></span></div>';const frag=document.createDocumentFragment();for(let i=0;i<2;i++){const li=document.createElement('li');li.className='ipo-card skeleton-card';li.setAttribute('aria-hidden','true');li.innerHTML=cardHtml;frag.append(li);}list.setAttribute('aria-busy','true');list.replaceChildren(frag);};
+ const cachedInitial=connected?.readCached()||null;
+ const cachedSchema=readCachedSchema();
+ let timedOutToCache=false;
+ if(connected&&!cachedInitial)renderSkeletons();
+ const loadLive=Promise.all([connected?connected.poll():Promise.resolve(null),readSchema()]);
+ let initial,schema;
+ if(connected){
+  const timeout=new Promise(resolve=>setTimeout(()=>resolve({__timedOut:true}),NETWORK_TIMEOUT_MS));
+  const settled=await Promise.race([loadLive,timeout]);
+  if(settled?.__timedOut){
+   if(cachedInitial&&cachedSchema){
+    timedOutToCache=true;
+    initial=cachedInitial;
+    schema=cachedSchema;
+   }else{
+    $('#catalogue')?.setAttribute('aria-busy','false');
+    $('#catalogue')?.replaceChildren();
+    throw new Error('Network request timed out after 2 seconds.');
+   }
+  }else{
+   [initial,schema]=settled;
+  }
+ }else{
+  [initial,schema]=await loadLive;
+ }
  if(connected&&!initial.catalogue)throw Error(initial.message);
  if($('#catalogue-mode')) {
   if(!$('#catalogue-mode').querySelector(`option[value="${mode}"]`)){
@@ -4345,7 +4381,15 @@ try {
  initDevBreakToggle(mode);
  if(connected){
   function describeConnection(result){$('#engine-preview-notice').textContent=result.message;$('#dataset-badge').textContent=result.state==='stale'?'CONNECTED · STALE':'CONNECTED FEED';$('#dataset-description').textContent='Official-source discovery · Partial research coverage';$('#reference-clock').textContent=result.message;for(const card of cards.values())card.setFreshness(result.health,clock());}
-  describeConnection(initial);announce('Connected feed loaded: '+catalogue.ipos.length+' IPOs from available official sources.');
+  describeConnection(initial);
+  if(timedOutToCache){
+   status.textContent=initial.message;
+   status.setAttribute('role','alert');
+   status.classList.add('warning');
+   toast.error('Network is slow · Showing cached data');
+  }else{
+   announce('Connected feed loaded: '+catalogue.ipos.length+' IPOs from available official sources.');
+  }
   let refreshInFlight=null,backoffMs=60000,pollTimer=0;
   function schedulePoll(){clearTimeout(pollTimer);pollTimer=setTimeout(()=>{if(!document.hidden&&!finder.open&&!document.querySelector('dialog[open],.walkthrough-coach'))refreshFeed();else schedulePoll();},backoffMs);}
   async function refreshFeed(){
