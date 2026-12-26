@@ -63,494 +63,101 @@ function attachResearchLayout(main){
 }
 
 return {attachResearchLayout};})();
-modules["src/components/pull-to-refresh.js"]=(()=>{// Pull-to-refresh gesture controller, layout-matching skeleton cards, and ID deduplication.
-const PTR_THRESHOLD_PX = 90;
-const PTR_VIEWPORT_RATIO = 0.12;
-const PTR_MIN_THRESHOLD_PX = 80;
-const PTR_MAX_THRESHOLD_PX = 130;
-const PTR_DWELL_MS = 150;
-const PTR_COOLDOWN_MS = 20000;
-const PTR_INDICATOR_HEIGHT_PX = 40;
-const PTR_MESSAGE_OFFSET_PX = 32;
-const PTR_LOCK_PX = 8;
-const PTR_SNAP_MS = 220;
-const PTR_MESSAGE_HOLD_MS = 700;
-const PTR_MESSAGE_FADE_MS = 200;
-
-const PTR_MESSAGES = Object.freeze({
-  updated: 'Feed updated',
-  unchanged: "You're all caught up",
-  error: "Couldn't refresh. Try again"
-});
-
-const IGNORE_START_SELECTOR = 'input,textarea,select,[contenteditable="true"],.story-bar,header,.bottom-nav,.dev-break-toggle,dialog,.walkthrough-coach';
-
-const ARROW_SVG = '<svg class="ptr-arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" y1="3.5" x2="10" y2="15"/><polyline points="5.5 11 10 15.5 14.5 11"/></svg>';
-const CHECK_SVG = '<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.5 10.2 2.4 2.4 4.6-4.8"/></svg>';
-const CAUGHT_UP_SVG = '<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 10.5 3.1 3.1 6-6.2"/></svg>';
-const ERROR_SVG = '<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><line x1="10" y1="6.4" x2="10" y2="10.4"/><circle cx="10" cy="13.6" r="0.7" fill="currentColor"/></svg>';
-
-const SKELETON_CARD_HTML = [
-  '<div class="sk-head">',
-  '<span class="sk-block sk-avatar"></span>',
-  '<div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div>',
-  '<span class="sk-block sk-pill"></span>',
-  '<span class="sk-block sk-counter"></span>',
-  '</div>',
-  '<div class="sk-offer">',
-  '<div class="sk-timeline-row">',
-  '<span class="sk-block sk-node"></span>',
-  '<span class="sk-block sk-node"></span>',
-  '<span class="sk-block sk-node"></span>',
-  '<span class="sk-block sk-node"></span>',
-  '</div>',
-  '<div class="sk-glance-grid">',
-  '<span class="sk-block sk-metric"></span>',
-  '<span class="sk-block sk-metric"></span>',
-  '<span class="sk-block sk-metric"></span>',
-  '<span class="sk-block sk-metric"></span>',
-  '</div>',
-  '<div class="sk-block sk-split"></div>',
-  '</div>',
-  '<div class="sk-controls">',
-  '<span class="sk-block sk-step"></span>',
-  '<div class="sk-dots"><span class="sk-block sk-dot sk-dot-active"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div>',
-  '<span class="sk-block sk-step"></span>',
-  '</div>',
-  '<div class="sk-actions">',
-  '<span class="sk-block sk-icon"></span>',
-  '<span class="sk-block sk-icon"></span>',
-  '<span class="sk-block sk-icon sk-icon-end"></span>',
-  '</div>'
-].join('');
-
-function dedupeById(items) {
-  if (!Array.isArray(items)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    const id = item.id;
-    if (id !== undefined && id !== null) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-    }
-    out.push(item);
-  }
-  return out;
-}
-
-function computePullThreshold(
-  viewportHeight,
-  { ratio = PTR_VIEWPORT_RATIO, min = PTR_MIN_THRESHOLD_PX, max = PTR_MAX_THRESHOLD_PX } = {}
-) {
-  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return PTR_THRESHOLD_PX;
-  return Math.round(Math.max(min, Math.min(max, viewportHeight * ratio)));
-}
-
-function dampedPullDistance(rawDelta, threshold = PTR_THRESHOLD_PX) {
-  if (!Number.isFinite(rawDelta) || rawDelta <= 0) return 0;
-  const clamped = Math.min(rawDelta, 280);
-  const ratio = 0.5;
-  const base = threshold * ratio;
-  if (clamped <= threshold) return clamped * ratio;
-  // Heavy rubber-band resistance past threshold so pulls feel deliberate and weighted.
-  return base + Math.min(28, (clamped - threshold) * 0.22);
-}
-
-function createSkeletonCards(count = 2, doc = document) {
-  const safeCount = Math.max(1, Math.min(4, Math.floor(count) || 2));
-  const nodes = [];
-  for (let i = 0; i < safeCount; i++) {
-    const li = doc.createElement('li');
-    li.className = 'ipo-card skeleton-card';
-    li.setAttribute('aria-hidden', 'true');
-    li.innerHTML = SKELETON_CARD_HTML;
-    nodes.push(li);
-  }
-  if (typeof doc.createDocumentFragment === 'function') {
-    const frag = doc.createDocumentFragment();
-    frag.append(...nodes);
-    return frag;
-  }
-  return nodes;
-}
-
-function getMessageIcon(status) {
-  if (status === 'updated') return CHECK_SVG;
-  if (status === 'error') return ERROR_SVG;
-  return CAUGHT_UP_SVG;
-}
-
-function attachPullToRefresh({
-  scrollContainer,
-  surface,
-  list,
-  emptyEl = null,
-  feedSection = null,
-  onRefresh,
-  threshold = null,
-  dwellMs = PTR_DWELL_MS,
-  messageHoldMs = PTR_MESSAGE_HOLD_MS,
-  messageFadeMs = PTR_MESSAGE_FADE_MS,
-  doc = typeof document !== 'undefined' ? document : null,
-  win = typeof window !== 'undefined' ? window : null,
-  isBlocked = () => false,
-  vibrate = ms => {
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      try { navigator.vibrate(ms); } catch {}
-    }
-  },
-  setTimer = (fn, ms) => setTimeout(fn, ms),
-  clearTimer = id => clearTimeout(id)
-} = {}) {
-  if (!scrollContainer || !surface || !list || typeof onRefresh !== 'function' || !doc) {
-    return { destroy() {}, isRefreshing: () => false, showMessage() {}, trigger: async () => null };
-  }
-
+modules["src/components/pull-to-refresh.js"]=(()=>{const PTR_THRESHOLD_PX=90;
+const PTR_VIEWPORT_RATIO=0.12;
+const PTR_MIN_THRESHOLD_PX=80;
+const PTR_MAX_THRESHOLD_PX=130;
+const PTR_DWELL_MS=150;
+const PTR_COOLDOWN_MS=20000;
+const PTR_INDICATOR_HEIGHT_PX=40;
+const PTR_MESSAGE_OFFSET_PX=32;
+const PTR_LOCK_PX=8;
+const PTR_SNAP_MS=240;
+const PTR_MESSAGE_HOLD_MS=700;
+const PTR_MESSAGE_FADE_MS=200;
+const PTR_RAMP_START_RATIO=0.45;
+const PTR_REVEAL_PX=46;
+const PTR_MESSAGES=Object.freeze({updated:'Feed updated',unchanged:"You're all caught up",error:"Couldn't refresh. Try again"});
+const IGNORE='input,textarea,select,[contenteditable="true"],.story-bar,header,.bottom-nav,.dev-break-toggle,dialog,.walkthrough-coach';
+const ARROW='<svg class="ptr-arrow" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" y1="3.5" x2="10" y2="15"/><polyline points="5.5 11 10 15.5 14.5 11"/></svg>';
+const ICONS={
+  updated:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.5 10.2 2.4 2.4 4.6-4.8"/></svg>',
+  unchanged:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 10.5 3.1 3.1 6-6.2"/></svg>',
+  error:'<svg class="ptr-msg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><line x1="10" y1="6.4" x2="10" y2="10.4"/><circle cx="10" cy="13.6" r="0.7" fill="currentColor"/></svg>'
+};
+const SKEL='<div class="sk-head"><span class="sk-block sk-avatar"></span><div class="sk-lines"><span class="sk-block sk-title"></span><span class="sk-block sk-sub"></span></div><span class="sk-block sk-pill"></span><span class="sk-block sk-counter"></span></div><div class="sk-offer"><div class="sk-timeline-row"><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span><span class="sk-block sk-node"></span></div><div class="sk-glance-grid"><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span><span class="sk-block sk-metric"></span></div><div class="sk-block sk-split"></div></div><div class="sk-controls"><span class="sk-block sk-step"></span><div class="sk-dots"><span class="sk-block sk-dot sk-dot-active"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span><span class="sk-block sk-dot"></span></div><span class="sk-block sk-step"></span></div><div class="sk-actions"><span class="sk-block sk-icon"></span><span class="sk-block sk-icon"></span><span class="sk-block sk-icon sk-icon-end"></span></div>';
+function dedupeById(items){if(!Array.isArray(items))return[];const seen=new Set(),out=[];for(const it of items){if(!it||typeof it!=='object')continue;if(it.id!==undefined&&it.id!==null){if(seen.has(it.id))continue;seen.add(it.id);}out.push(it);}return out;}
+function computePullThreshold(vh,{ratio=PTR_VIEWPORT_RATIO,min=PTR_MIN_THRESHOLD_PX,max=PTR_MAX_THRESHOLD_PX}={}){return!Number.isFinite(vh)||vh<=0?PTR_THRESHOLD_PX:Math.round(Math.max(min,Math.min(max,vh*ratio)));}
+function dampedPullDistance(raw,threshold=PTR_THRESHOLD_PX){if(!Number.isFinite(raw)||raw<=0)return 0;const c=Math.min(raw,280),b=threshold*0.5;return c<=threshold?c*0.5:b+Math.min(28,(c-threshold)*0.22);}
+function createSkeletonCards(count=2,doc=document){const n=Math.max(1,Math.min(4,Math.floor(count)||2)),nodes=[];for(let i=0;i<n;i++){const li=doc.createElement('li');li.className='ipo-card skeleton-card';li.setAttribute('aria-hidden','true');li.innerHTML=SKEL;nodes.push(li);}if(typeof doc.createDocumentFragment==='function'){const f=doc.createDocumentFragment();f.append(...nodes);return f;}return nodes;}
+function attachPullToRefresh({scrollContainer,surface,list,emptyEl=null,feedSection=null,onRefresh,threshold=null,dwellMs=PTR_DWELL_MS,messageHoldMs=PTR_MESSAGE_HOLD_MS,messageFadeMs=PTR_MESSAGE_FADE_MS,doc=typeof document!=='undefined'?document:null,win=typeof window!=='undefined'?window:null,isBlocked=()=>false,vibrate=ms=>{if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(ms);}catch{}},setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}={}){
+  if(!scrollContainer||!surface||!list||typeof onRefresh!=='function'||!doc)return{destroy(){},isRefreshing:()=>false,showMessage(){},trigger:async()=>null};
   surface.classList.add('ptr-surface');
-
-  const indicator = doc.createElement('div');
-  indicator.className = 'ptr-indicator';
-  indicator.setAttribute('aria-hidden', 'true');
-  indicator.dataset.state = 'idle';
-  indicator.innerHTML = `<span class="ptr-row">${ARROW_SVG}<span class="ptr-label">Pull to refresh</span></span>`;
-  const labelEl = indicator.querySelector('.ptr-label');
-
-  const msgEl = doc.createElement('div');
-  msgEl.className = 'ptr-message';
-  msgEl.setAttribute('role', 'status');
-  msgEl.setAttribute('aria-live', 'polite');
-  msgEl.hidden = true;
-
-  surface.prepend(msgEl);
-  surface.prepend(indicator);
-
-  let phase = 'idle'; // idle | tracking | rejected | armed | dwelling | pulling | ready
-  let refreshing = false;
-  let startX = 0;
-  let startY = 0;
-  let gestureTarget = null;
-  let activeThreshold = typeof threshold === 'number' ? threshold : PTR_THRESHOLD_PX;
-  let crossedThreshold = false;
-  let activated = false;
-  let dwellTimer = 0;
-  let snapTimer = 0;
-  let holdTimer = 0;
-  let fadeTimer = 0;
-
-  const clearDwellTimer = () => {
-    if (dwellTimer) { clearTimer(dwellTimer); dwellTimer = 0; }
+  const ind=doc.createElement('div');ind.className='ptr-indicator';ind.setAttribute('aria-hidden','true');ind.dataset.state='idle';ind.innerHTML=`<span class="ptr-row">${ARROW}<span class="ptr-label">Pull to refresh</span></span>`;
+  const label=ind.querySelector('.ptr-label');
+  const msg=doc.createElement('div');msg.className='ptr-message';msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');msg.hidden=true;
+  surface.prepend(msg);surface.prepend(ind);
+  let phase='idle',refreshing=false,sx=0,sy=0,gt=null,thr=typeof threshold==='number'?threshold:PTR_THRESHOLD_PX,crossed=false,act=false,dt=0,st=0,ht=0,ft=0;
+  const clrD=()=>{if(dt){clearTimer(dt);dt=0;}},clrM=()=>{if(ht){clearTimer(ht);ht=0;}if(ft){clearTimer(ft);ft=0;}},clrS=()=>{if(st){clearTimer(st);st=0;}};
+  const setListT=(v,wc)=>{list.style.transform=v;if(wc!==undefined)list.style.willChange=wc;if(emptyEl&&!emptyEl.hidden){emptyEl.style.transform=v;if(wc!==undefined)emptyEl.style.willChange=wc;}};
+  const atTop=t=>{if((scrollContainer.scrollTop||0)>0||(list.scrollTop||0)>0)return false;for(let n=t;n&&n!==scrollContainer;n=n.parentElement){if((n.scrollTop||0)>0){const oy=win?.getComputedStyle?.(n)?.overflowY;if(!oy||oy==='auto'||oy==='scroll'||oy==='overlay'){if(n.scrollHeight>n.clientHeight+1||!win?.getComputedStyle)return false;}}}return true;};
+  const clrOffset=()=>{surface.classList.remove('ptr-message-open','ptr-message-closing');if(phase==='idle'){setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}}};
+  const hideMsg=()=>{clrM();msg.classList.remove('is-visible','is-fading');msg.hidden=true;clrOffset();};
+  const setIndIdle=()=>{ind.style.transform=`translate3d(0,-${PTR_INDICATOR_HEIGHT_PX}px,0)`;ind.style.opacity='0';ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');if(label)label.textContent='Pull to refresh';};
+  const clearSnap=()=>{clrS();surface.classList.remove('ptr-snapping');setListT('','');if(emptyEl){emptyEl.style.transform='';emptyEl.style.willChange='';}ind.style.transform='';ind.style.opacity='';ind.style.willChange='';ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');};
+  const snapBack=()=>{clrS();surface.classList.remove('ptr-active');surface.classList.add('ptr-snapping');setListT('translate3d(0,0,0)');setIndIdle();st=setTimer(clearSnap,PTR_SNAP_MS+20);};
+  const showMessage=(status,custom)=>{
+    clrM();clrS();setIndIdle();
+    surface.classList.remove('ptr-active','ptr-snapping','ptr-message-closing');
+    msg.dataset.status=status;msg.innerHTML=`${ICONS[status]||ICONS.unchanged}<span class="ptr-msg-text"></span>`;
+    const te=msg.querySelector('.ptr-msg-text');if(te)te.textContent=custom||PTR_MESSAGES[status]||PTR_MESSAGES.unchanged;
+    msg.classList.remove('is-fading');msg.hidden=false;surface.classList.add('ptr-message-open');
+    setListT(`translate3d(0,${PTR_MESSAGE_OFFSET_PX}px,0)`,'transform');
+    const rev=()=>{if(!msg.hidden&&!msg.classList.contains('is-fading'))msg.classList.add('is-visible');};
+    typeof win?.requestAnimationFrame==='function'?win.requestAnimationFrame(rev):rev();
+    ht=setTimer(()=>{ht=0;msg.classList.remove('is-visible');msg.classList.add('is-fading');surface.classList.remove('ptr-message-open');surface.classList.add('ptr-message-closing');setListT('translate3d(0,0,0)');ft=setTimer(()=>{ft=0;msg.classList.remove('is-fading');msg.hidden=true;clrOffset();},messageFadeMs);},messageHoldMs);
   };
-
-  const isScrollableAtTop = target => {
-    if ((scrollContainer.scrollTop || 0) > 0) return false;
-    if ((list.scrollTop || 0) > 0) return false;
-    let node = target;
-    while (node && node !== scrollContainer) {
-      if ((node.scrollTop || 0) > 0) {
-        const overflowY = win?.getComputedStyle?.(node)?.overflowY;
-        if (!overflowY || overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
-          if (node.scrollHeight > node.clientHeight + 1 || !win?.getComputedStyle) return false;
-        }
+  const execute=async({deferSnap=false}={})=>{
+    if(refreshing)return null;refreshing=true;hideMsg();let done=false;
+    try{
+      const p=Promise.resolve(onRefresh());
+      if(deferSnap&&typeof win?.requestAnimationFrame==='function'){let got=false;p.then(()=>{got=true;},()=>{got=true;});win.requestAnimationFrame(()=>{if(!got&&refreshing)snapBack();});}
+      const res=await p;done=true;
+      if(res?.status&&res.status!=='busy')showMessage(res.status,res.message);else snapBack();
+      return res;
+    }catch{done=true;const fb={status:'error',message:PTR_MESSAGES.error};showMessage('error',fb.message);return fb;}
+    finally{refreshing=false;if(!done&&msg.hidden)snapBack();}
+  };
+  const setPull=(prog,vis)=>{const t=vis>0?`translate3d(0,${vis.toFixed(1)}px,0)`:'';setListT(t);const iy=Math.min(vis-PTR_INDICATOR_HEIGHT_PX,(vis-PTR_INDICATOR_HEIGHT_PX)*0.5);ind.style.transform=`translate3d(0,${iy.toFixed(1)}px,0)`;ind.style.opacity=String(Math.max(0,Math.min(1,prog)).toFixed(2));};
+  const armReady=()=>{if(phase!=='dwelling'||refreshing)return;phase='ready';ind.dataset.state='ready';ind.setAttribute('aria-hidden','false');if(label)label.textContent='Release to refresh';if(!crossed){crossed=true;vibrate(10);}};
+  const onStart=e=>{
+    if(refreshing||feedSection?.hidden||isBlocked()||!e.touches||e.touches.length!==1||e.target?.closest?.(IGNORE)||!atTop(e.target)){phase='idle';return;}
+    const t=e.touches[0];sx=t.clientX;sy=t.clientY;gt=e.target;thr=typeof threshold==='number'?threshold:computePullThreshold(win?.innerHeight||scrollContainer.clientHeight);crossed=false;act=false;clrD();phase='tracking';
+  };
+  const onMove=e=>{
+    if(phase==='idle'||phase==='rejected'||refreshing)return;
+    if(!e.touches||e.touches.length!==1){clrD();if(act)snapBack();phase='idle';gt=null;act=false;return;}
+    const t=e.touches[0],dx=t.clientX-sx,dy=t.clientY-sy;
+    if(phase==='tracking'){if(Math.abs(dx)<PTR_LOCK_PX&&Math.abs(dy)<PTR_LOCK_PX)return;if(dy<=0||Math.abs(dx)>=dy||!atTop(gt)){phase='rejected';return;}phase='armed';}
+    if(dy<=0){clrD();if(act){ind.dataset.state='idle';ind.setAttribute('aria-hidden','true');setPull(0,0);phase='pulling';}else phase='rejected';return;}
+    if(e.cancelable)e.preventDefault();
+    const rs=Math.round(thr*PTR_RAMP_START_RATIO);if(!act&&dy<=rs)return;
+    if(!act){act=true;clrS();hideMsg();surface.classList.remove('ptr-snapping');surface.classList.add('ptr-active');setListT(list.style.transform||'','transform');ind.style.willChange='transform, opacity';}
+    const past=dy>=thr;
+    if(past){
+      if(phase!=='ready'&&phase!=='dwelling'){
+        phase=dwellMs>0?'dwelling':'ready';ind.dataset.state=phase==='ready'?'ready':'pulling';ind.setAttribute('aria-hidden','false');if(label)label.textContent=phase==='ready'?'Release to refresh':'Pull to refresh';
+        if(phase==='ready'&&!crossed){crossed=true;vibrate(10);}else if(phase==='dwelling'){clrD();dt=setTimer(()=>{dt=0;armReady();},dwellMs);}
       }
-      node = node.parentElement;
-    }
-    return true;
+    }else{clrD();crossed=false;phase='pulling';ind.dataset.state='pulling';ind.setAttribute('aria-hidden','false');if(label)label.textContent='Pull to refresh';}
+    const prog=Math.max(0,Math.min(1,(dy-rs)/Math.max(1,thr-rs))),vis=past?PTR_REVEAL_PX+Math.min(24,(dy-thr)*0.2):prog*PTR_REVEAL_PX;setPull(prog,vis);
   };
-
-  const clearMessageTimers = () => {
-    if (holdTimer) { clearTimer(holdTimer); holdTimer = 0; }
-    if (fadeTimer) { clearTimer(fadeTimer); fadeTimer = 0; }
-  };
-
-  const clearListOffset = () => {
-    surface.classList.remove('ptr-message-open', 'ptr-message-closing');
-    if (phase === 'idle') {
-      list.style.transform = '';
-      list.style.willChange = '';
-      if (emptyEl) {
-        emptyEl.style.transform = '';
-        emptyEl.style.willChange = '';
-      }
-    }
-  };
-
-  const hideMessageImmediately = () => {
-    clearMessageTimers();
-    msgEl.classList.remove('is-visible', 'is-fading');
-    msgEl.hidden = true;
-    clearListOffset();
-  };
-
-  const showMessage = (status, customText) => {
-    const text = customText || PTR_MESSAGES[status] || PTR_MESSAGES.unchanged;
-    clearMessageTimers();
-    if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
-    surface.classList.remove('ptr-snapping', 'ptr-message-closing');
-    msgEl.dataset.status = status;
-    msgEl.innerHTML = `${getMessageIcon(status)}<span class="ptr-msg-text"></span>`;
-    const textEl = msgEl.querySelector('.ptr-msg-text');
-    if (textEl) textEl.textContent = text;
-    msgEl.classList.remove('is-fading');
-    msgEl.hidden = false;
-    surface.classList.add('ptr-message-open');
-    list.style.willChange = 'transform';
-    list.style.transform = `translate3d(0, ${PTR_MESSAGE_OFFSET_PX}px, 0)`;
-    if (emptyEl && !emptyEl.hidden) {
-      emptyEl.style.willChange = 'transform';
-      emptyEl.style.transform = `translate3d(0, ${PTR_MESSAGE_OFFSET_PX}px, 0)`;
-    }
-    // Force reflow only when element is connected so transition triggers cleanly.
-    if (typeof msgEl.getBoundingClientRect === 'function') msgEl.getBoundingClientRect();
-    msgEl.classList.add('is-visible');
-
-    holdTimer = setTimer(() => {
-      holdTimer = 0;
-      msgEl.classList.remove('is-visible');
-      msgEl.classList.add('is-fading');
-      surface.classList.remove('ptr-message-open');
-      surface.classList.add('ptr-message-closing');
-      list.style.transform = 'translate3d(0, 0, 0)';
-      if (emptyEl && !emptyEl.hidden) emptyEl.style.transform = 'translate3d(0, 0, 0)';
-      fadeTimer = setTimer(() => {
-        fadeTimer = 0;
-        msgEl.classList.remove('is-fading');
-        msgEl.hidden = true;
-        clearListOffset();
-      }, messageFadeMs);
-    }, messageHoldMs);
-  };
-
-  const setDragTransforms = (rawDy, visual) => {
-    const pullTransform = visual > 0 ? `translate3d(0, ${visual.toFixed(1)}px, 0)` : '';
-    list.style.transform = pullTransform;
-    if (emptyEl && !emptyEl.hidden) emptyEl.style.transform = pullTransform;
-    const indY = Math.min(visual - PTR_INDICATOR_HEIGHT_PX, (visual - PTR_INDICATOR_HEIGHT_PX) * 0.5);
-    indicator.style.transform = `translate3d(0, ${indY.toFixed(1)}px, 0)`;
-    indicator.style.opacity = String(Math.min(1, rawDy / Math.max(1, activeThreshold * 0.85)).toFixed(2));
-  };
-
-  const clearSnapStyles = () => {
-    if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
-    surface.classList.remove('ptr-snapping');
-    list.style.transform = '';
-    list.style.willChange = '';
-    if (emptyEl) {
-      emptyEl.style.transform = '';
-      emptyEl.style.willChange = '';
-    }
-    indicator.style.transform = '';
-    indicator.style.opacity = '';
-    indicator.style.willChange = '';
-    indicator.dataset.state = 'idle';
-    indicator.setAttribute('aria-hidden', 'true');
-  };
-
-  const snapBack = () => {
-    if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
-    surface.classList.remove('ptr-active');
-    surface.classList.add('ptr-snapping');
-    list.style.transform = 'translate3d(0, 0, 0)';
-    if (emptyEl && !emptyEl.hidden) emptyEl.style.transform = 'translate3d(0, 0, 0)';
-    indicator.style.transform = `translate3d(0, -${PTR_INDICATOR_HEIGHT_PX}px, 0)`;
-    indicator.style.opacity = '0';
-    indicator.dataset.state = 'idle';
-    indicator.setAttribute('aria-hidden', 'true');
-    if (labelEl) labelEl.textContent = 'Pull to refresh';
-    snapTimer = setTimer(() => {
-      clearSnapStyles();
-    }, PTR_SNAP_MS + 20);
-  };
-
-  const executeRefresh = async () => {
-    if (refreshing) return null;
-    refreshing = true;
-    hideMessageImmediately();
-    try {
-      const outcome = await onRefresh();
-      if (outcome?.status && outcome.status !== 'busy') {
-        showMessage(outcome.status, outcome.message);
-      }
-      return outcome;
-    } catch {
-      const fallback = { status: 'error', message: PTR_MESSAGES.error };
-      showMessage('error', fallback.message);
-      return fallback;
-    } finally {
-      refreshing = false;
-    }
-  };
-
-  const onTouchStart = e => {
-    if (refreshing || feedSection?.hidden || isBlocked()) {
-      phase = 'idle';
-      return;
-    }
-    if (!e.touches || e.touches.length !== 1) {
-      phase = 'idle';
-      return;
-    }
-    const target = e.target;
-    if (target?.closest?.(IGNORE_START_SELECTOR)) {
-      phase = 'idle';
-      return;
-    }
-    if (!isScrollableAtTop(target)) {
-      phase = 'idle';
-      return;
-    }
-    const touch = e.touches[0];
-    startX = touch.clientX;
-    startY = touch.clientY;
-    gestureTarget = target;
-    activeThreshold = typeof threshold === 'number'
-      ? threshold
-      : computePullThreshold(win?.innerHeight || scrollContainer.clientHeight);
-    crossedThreshold = false;
-    activated = false;
-    clearDwellTimer();
-    phase = 'tracking';
-  };
-
-  const onTouchMove = e => {
-    if (phase === 'idle' || phase === 'rejected' || refreshing) return;
-    if (!e.touches || e.touches.length !== 1) {
-      clearDwellTimer();
-      if (activated) snapBack();
-      phase = 'idle';
-      gestureTarget = null;
-      activated = false;
-      return;
-    }
-    const touch = e.touches[0];
-    const dx = touch.clientX - startX;
-    const dy = touch.clientY - startY;
-
-    if (phase === 'tracking') {
-      if (Math.abs(dx) < PTR_LOCK_PX && Math.abs(dy) < PTR_LOCK_PX) return;
-      if (dy <= 0 || Math.abs(dx) >= dy || !isScrollableAtTop(gestureTarget)) {
-        phase = 'rejected';
-        return;
-      }
-      // Lock vertical downward intent to prevent Safari native rubber-band/pull-to-refresh,
-      // while keeping custom UI inactive until the viewport-relative threshold is reached.
-      phase = 'armed';
-    }
-
-    if (dy <= 0) {
-      clearDwellTimer();
-      if (activated) {
-        indicator.dataset.state = 'idle';
-        indicator.setAttribute('aria-hidden', 'true');
-        setDragTransforms(0, 0);
-        phase = 'pulling';
-      } else {
-        phase = 'rejected';
-      }
-      return;
-    }
-
-    if (e.cancelable) e.preventDefault();
-    const rawDy = Math.max(0, dy);
-
-    if (!activated && rawDy < activeThreshold) {
-      return;
-    }
-
-    if (!activated) {
-      activated = true;
-      if (snapTimer) { clearTimer(snapTimer); snapTimer = 0; }
-      hideMessageImmediately();
-      surface.classList.remove('ptr-snapping');
-      surface.classList.add('ptr-active');
-      list.style.willChange = 'transform';
-      if (emptyEl && !emptyEl.hidden) emptyEl.style.willChange = 'transform';
-      indicator.style.willChange = 'transform, opacity';
-    }
-
-    const pastThreshold = rawDy >= activeThreshold;
-    if (pastThreshold) {
-      if (phase !== 'ready' && phase !== 'dwelling') {
-        phase = dwellMs > 0 ? 'dwelling' : 'ready';
-        indicator.dataset.state = phase === 'ready' ? 'ready' : 'pulling';
-        indicator.setAttribute('aria-hidden', 'false');
-        if (labelEl) labelEl.textContent = phase === 'ready' ? 'Release to refresh' : 'Pull to refresh';
-        if (phase === 'ready' && !crossedThreshold) {
-          crossedThreshold = true;
-          vibrate(10);
-        } else if (phase === 'dwelling') {
-          clearDwellTimer();
-          dwellTimer = setTimer(() => {
-            dwellTimer = 0;
-            if (phase !== 'dwelling' || refreshing) return;
-            phase = 'ready';
-            indicator.dataset.state = 'ready';
-            indicator.setAttribute('aria-hidden', 'false');
-            if (labelEl) labelEl.textContent = 'Release to refresh';
-            if (!crossedThreshold) {
-              crossedThreshold = true;
-              vibrate(10);
-            }
-          }, dwellMs);
-        }
-      }
-    } else {
-      clearDwellTimer();
-      crossedThreshold = false;
-      phase = 'pulling';
-      indicator.dataset.state = 'pulling';
-      indicator.setAttribute('aria-hidden', 'false');
-      if (labelEl) labelEl.textContent = 'Pull to refresh';
-    }
-
-    // Heavy rubber-band resistance past threshold.
-    const visual = pastThreshold
-      ? PTR_INDICATOR_HEIGHT_PX + 6 + Math.min(28, (rawDy - activeThreshold) * 0.22)
-      : (rawDy / activeThreshold) * (PTR_INDICATOR_HEIGHT_PX + 6);
-    setDragTransforms(rawDy, visual);
-  };
-
-  const onTouchEnd = e => {
-    const prevPhase = phase;
-    const wasActivated = activated;
-    clearDwellTimer();
-    phase = 'idle';
-    gestureTarget = null;
-    crossedThreshold = false;
-    activated = false;
-    if (!wasActivated) return;
-    snapBack();
-    if (e.type === 'touchend' && prevPhase === 'ready' && !refreshing) {
-      executeRefresh();
-    }
-  };
-
-  surface.addEventListener('touchstart', onTouchStart, { passive: true });
-  surface.addEventListener('touchmove', onTouchMove, { passive: false });
-  surface.addEventListener('touchend', onTouchEnd, { passive: true });
-  surface.addEventListener('touchcancel', onTouchEnd, { passive: true });
-
-  return {
-    destroy() {
-      surface.removeEventListener('touchstart', onTouchStart);
-      surface.removeEventListener('touchmove', onTouchMove);
-      surface.removeEventListener('touchend', onTouchEnd);
-      surface.removeEventListener('touchcancel', onTouchEnd);
-      clearDwellTimer();
-      clearMessageTimers();
-      clearSnapStyles();
-      surface.classList.remove('ptr-surface', 'ptr-active');
-      indicator.remove();
-      msgEl.remove();
-    },
-    isRefreshing: () => refreshing,
-    showMessage,
-    trigger: executeRefresh
-  };
+  const onEnd=e=>{const prev=phase,was=act;clrD();phase='idle';gt=null;crossed=false;act=false;if(!was)return;if(e.type==='touchend'&&prev==='ready'&&!refreshing){execute({deferSnap:true});return;}snapBack();};
+  surface.addEventListener('touchstart',onStart,{passive:true});surface.addEventListener('touchmove',onMove,{passive:false});surface.addEventListener('touchend',onEnd,{passive:true});surface.addEventListener('touchcancel',onEnd,{passive:true});
+  return{destroy(){surface.removeEventListener('touchstart',onStart);surface.removeEventListener('touchmove',onMove);surface.removeEventListener('touchend',onEnd);surface.removeEventListener('touchcancel',onEnd);clrD();clrM();clearSnap();surface.classList.remove('ptr-surface','ptr-active');ind.remove();msg.remove();},isRefreshing:()=>refreshing,showMessage,trigger:execute};
 }
 
-return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
+return {PTR_THRESHOLD_PX,PTR_VIEWPORT_RATIO,PTR_MIN_THRESHOLD_PX,PTR_MAX_THRESHOLD_PX,PTR_DWELL_MS,PTR_COOLDOWN_MS,PTR_INDICATOR_HEIGHT_PX,PTR_MESSAGE_OFFSET_PX,PTR_LOCK_PX,PTR_SNAP_MS,PTR_MESSAGE_HOLD_MS,PTR_MESSAGE_FADE_MS,PTR_RAMP_START_RATIO,PTR_REVEAL_PX,PTR_MESSAGES,dedupeById,computePullThreshold,dampedPullDistance,createSkeletonCards,attachPullToRefresh};})();
 modules["src/components/app-walkthrough.js"]=(()=>{// Contextual tour: actual controls stay usable; saving is always an explicit user action.
 function openAppWalkthrough(){
  if(document.querySelector('.walkthrough-coach'))return;
