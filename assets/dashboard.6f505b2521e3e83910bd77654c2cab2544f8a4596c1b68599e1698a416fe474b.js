@@ -4275,7 +4275,7 @@ try {
   if(evidenceOn)card.setEvidence(true);
   return card;
  }
- function renderCards(){for(const card of cards.values())card.destroy?.();cards.clear();ipoSnapshots.clear();const frag=document.createDocumentFragment();const evidenceOn=document.body.classList.contains('evidence-mode');for(const ipo of catalogue.ipos){const card=buildCard(ipo,evidenceOn);cards.set(ipo.id,card);ipoSnapshots.set(ipo.id,JSON.stringify(ipo));frag.append(card);}$('#catalogue').replaceChildren(frag);}
+ function renderCards(){for(const card of cards.values())card.destroy?.();cards.clear();ipoSnapshots.clear();const frag=document.createDocumentFragment();const evidenceOn=document.body.classList.contains('evidence-mode');for(const ipo of catalogue.ipos){const card=buildCard(ipo,evidenceOn);cards.set(ipo.id,card);ipoSnapshots.set(ipo.id,JSON.stringify(ipo));frag.append(card);}$('#catalogue').setAttribute('aria-busy','false');$('#catalogue').replaceChildren(frag);}
  function updateCards(nextIpos){
   const listEl=$('#catalogue'),evidenceOn=document.body.classList.contains('evidence-mode'),nextIds=new Set(nextIpos.map(i=>i.id));
   for(const [id,card] of cards){if(!nextIds.has(id)){card.destroy?.();card.remove();cards.delete(id);ipoSnapshots.delete(id);}}
@@ -4353,5 +4353,5 @@ try {
   if(!e.key||e.key.endsWith('ipo-radar.personal-social.v1')){social.syncFromStorage?.();for(const [id,card] of cards)card.setSocial(social.get(id));}
  });
  if(catalogue.mode!=='demo')setInterval(()=>{if(document.hidden)return;for(const card of cards.values())card.updateLifecycle(clock());if(!finder.open)filter({keepLimit:true});},60000);
-} catch(error) {status.textContent='The app could not load. '+error.message+' Restart the local preview and reload.';status.classList.add('warning');const retry=document.createElement('button');retry.type='button';retry.textContent='Retry feed connection';retry.onclick=()=>location.reload();status.append(' ',retry);}
+} catch(error) {$('#catalogue')?.setAttribute('aria-busy','false');$('#catalogue')?.replaceChildren();status.textContent="Couldn't load the latest IPO feed. Check your connection and try again.";status.setAttribute('role','alert');status.classList.add('warning');const retry=document.createElement('button');retry.type='button';retry.className='feed-retry-btn';retry.textContent='Retry feed connection';retry.onclick=()=>{retry.disabled=true;retry.textContent='Retrying…';location.reload();};status.append(' ',retry);}
 })();
