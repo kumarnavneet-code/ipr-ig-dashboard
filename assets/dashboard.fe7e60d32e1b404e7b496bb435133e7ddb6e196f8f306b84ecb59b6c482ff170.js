@@ -982,11 +982,20 @@ function openShareMenu(payload, caption) {
   };
   update();
 
+  const copyLabel = copyBtn.querySelector('span');
+  let copyTimer = 0;
   const copyMessage = async () => {
     haptic(8);
     if (await copyText(previewText.value, navigator.clipboard)) {
       toast.success('Message & link copied to clipboard');
       feedback.textContent = 'Copied to clipboard. Ready to paste.';
+      if (copyLabel) copyLabel.textContent = '✓ Copied';
+      copyBtn.classList.add('btn-confirmed');
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        if (copyLabel) copyLabel.textContent = 'Copy link';
+        copyBtn.classList.remove('btn-confirmed');
+      }, 1800);
     } else {
       previewDetails.open = true;
       previewText.focus();
@@ -998,7 +1007,14 @@ function openShareMenu(payload, caption) {
 
   nativeBtn.onclick = async () => {
     haptic(8);
-    if (payload.card && !imageFile && typeof navigator.share === 'function') await renderImages();
+    if (payload.card && !imageFile && typeof navigator.share === 'function') {
+      nativeBtn.disabled = true;
+      nativeBtn.setAttribute('aria-busy', 'true');
+      try { await renderImages(); } finally {
+        nativeBtn.disabled = false;
+        nativeBtn.removeAttribute('aria-busy');
+      }
+    }
     const result = await shareResearch(
       imageFile && navigator.canShare?.({ files: imageFiles })
         ? { title: payload.title, text: payload.text, url: payload.url, files: imageFiles }
@@ -3955,9 +3971,15 @@ function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = n
 
     if (perm.supported && perm.permission === 'default') {
       const permBtn = button('Enable alerts', async () => {
-        const nextPerm = await requestAlertPermission();
-        show(nextPerm.permission === 'granted' ? 'Browser notifications enabled on this device.' : nextPerm.label);
-        render();
+        permBtn.disabled = true;
+        permBtn.setAttribute('aria-busy', 'true');
+        permBtn.textContent = 'Enabling…';
+        try {
+          const nextPerm = await requestAlertPermission();
+          show(nextPerm.permission === 'granted' ? 'Browser notifications enabled on this device.' : nextPerm.label);
+        } finally {
+          render();
+        }
       });
       permBtn.className = 'alerts-permission-btn';
       head.append(permBtn);
@@ -4068,10 +4090,17 @@ function createRecordsPanel({store, catalogue, onView = () => {}, alertStore = n
       if (recordsBlocked) {
         const rawRecovery = store.exportRecovery?.();
         if (rawRecovery) {
-          recoveryBar.append(button('Export recovery file', () => {
+          const exportBtn = button('Export recovery', () => {
             downloadJson('ipo-wise-recovery.json', rawRecovery);
             show('Recovery file downloaded.');
-          }));
+            exportBtn.textContent = '✓ Exported';
+            exportBtn.classList.add('btn-confirmed');
+            setTimeout(() => {
+              exportBtn.textContent = 'Export recovery';
+              exportBtn.classList.remove('btn-confirmed');
+            }, 1800);
+          });
+          recoveryBar.append(exportBtn);
         }
         const resetRecords = button('Reset saved watchlist data', () => {
           run(() => store.clear(), 'Corrupted watchlist data cleared on this device.');
