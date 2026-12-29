@@ -1254,7 +1254,53 @@ function financialPages(stories){
  return pages;
 }
 
-return {financialPeriod,financialValue,financialStories,consolidateFinancialStories,financialPages};})();
+/** Derive neutral valuation ratios (P/E, P/B, RoNW) at upper band from disclosed RHP observations. */
+function valuationRatios(ipo){
+ const obs=Array.isArray(ipo?.observations)?ipo.observations:[];
+ const upperBand=Number.isFinite(ipo?.priceBand?.max)&&ipo.priceBand.max>0?ipo.priceBand.max:null;
+ const byNewest=(a,b)=>financialPeriod(b.period).order-financialPeriod(a.period).order;
+ const fmtMultiple=v=>`${new Intl.NumberFormat('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}).format(v)}×`;
+ const fmtPct=v=>`${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(v)}%`;
+
+ // 1. P/E at upper band: prefer disclosed pe_upper_band; fallback to upperBand / newest annual diluted EPS
+ let pe=null;
+ const peObs=obs.filter(o=>o.key==='pe_upper_band'&&o.unit==='multiple'&&Number.isFinite(o.value)&&o.value>0).sort(byNewest)[0];
+ if(peObs){
+  pe={label:'P/E',value:fmtMultiple(peObs.value),sub:`${financialPeriod(peObs.period).label} · upper band`,derived:false};
+ }else if(upperBand){
+  const epsAnnual=obs.filter(o=>/^diluted_eps_/i.test(o.key)&&o.unit==='INR'&&Number.isFinite(o.value)&&financialPeriod(o.period).annual).sort(byNewest)[0];
+  if(epsAnnual&&epsAnnual.value>0){
+   pe={label:'P/E',value:fmtMultiple(upperBand/epsAnnual.value),sub:`${financialPeriod(epsAnnual.period).label} · from EPS`,derived:true};
+  }else if(epsAnnual&&epsAnnual.value<=0){
+   pe={label:'P/E',value:'N/A',sub:`${financialPeriod(epsAnnual.period).label} · loss-making`,derived:false};
+  }
+ }
+
+ // 2. P/B at upper band: upperBand / newest positive Book value per share (NAV)
+ let pb=null;
+ if(upperBand){
+  const navObs=obs.filter(o=>/^nav_/i.test(o.key)&&o.unit==='INR'&&Number.isFinite(o.value)&&o.value>0).sort(byNewest)[0];
+  if(navObs){
+   pb={label:'P/B',value:fmtMultiple(upperBand/navObs.value),sub:`${financialPeriod(navObs.period).label} · NAV ₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(navObs.value)}`,derived:true};
+  }
+ }
+
+ // 3. RoNW (ROE): prefer newest annual disclosed return on net worth; fallback to newest interim (marked not annualised)
+ let roe=null;
+ const ronwAll=obs.filter(o=>/^ronw_/i.test(o.key)&&o.unit==='percent'&&Number.isFinite(o.value)).sort(byNewest);
+ const ronwAnnual=ronwAll.find(o=>financialPeriod(o.period).annual);
+ if(ronwAnnual){
+  roe={label:'RoNW (ROE)',value:fmtPct(ronwAnnual.value),sub:financialPeriod(ronwAnnual.period).label,derived:false};
+ }else if(ronwAll[0]){
+  const p=financialPeriod(ronwAll[0].period);
+  roe={label:'RoNW (ROE)',value:fmtPct(ronwAll[0].value),sub:`${p.label}${/^[HQ]/.test(ronwAll[0].period||'')?' · not annualised':''}`,derived:false};
+ }
+
+ const items=[pe,pb,roe].filter(Boolean);
+ return items.length?{upperBand,items}:null;
+}
+
+return {financialPeriod,financialValue,financialStories,consolidateFinancialStories,financialPages,valuationRatios};})();
 modules["src/domain/allotment-status.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
 const isApplied = record => record
   ? (Object.hasOwn(record, 'appliedAt') ? Boolean(record.appliedAt) : Boolean(record.application))
@@ -1901,6 +1947,19 @@ function getPromoterExperience(name, ipo) {
   return null;
 }
 
+const AN_VOWEL_WORDS = '(?:integrated|emerging|established|independent|indian|india-based|industrial|infrastructure|electronics?|electrical|energy|engineering|environmental|automated|asset|all-in-one|end-to-end|online|operator|agricultural|automotive|advanced|aerospace|air|aluminium|aluminum|analytics|app|architectural|international|innovative|it|epc|ev|ai|api|nbfc|oem|sme|o&m)';
+const AN_ARTICLE_RE = new RegExp(`\\b(a)\\s+(${AN_VOWEL_WORDS})(?=[\\s,.;:/()-]|$)`, 'gi');
+
+/** Light display proofreading for third-person overview copy without altering verbatim filing quotes. */
+function proofreadOverviewText(text) {
+  if (typeof text !== 'string' || !text) return text;
+  return text
+    .replace(AN_ARTICLE_RE, (_, art, word) => `${art === 'A' ? 'An' : 'an'} ${word}`)
+    .replace(/\s+([.,;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 function getReportedBusinessDetails(ipo) {
   const rawDesc = (ipo.business || '').trim();
   const isUnavailable = !rawDesc || rawDesc.toLowerCase() === 'unavailable' || rawDesc.toLowerCase() === 'null';
@@ -1932,14 +1991,16 @@ function getReportedBusinessDetails(ipo) {
     overview = 'The company is engaged in ' + overview.charAt(0).toLowerCase() + overview.slice(1);
   }
 
-  // Clean common formatting & OCR quirks
-  overview = overview
-    .replace(/\s+-\s*|\s*-\s+/g, '-')
-    .replace(/“\s+/g, '"')
-    .replace(/\s+”/g, '"')
-    .replace(/one of the leading/gi, 'an established')
-    .replace(/\s+\(\s*source:[^)]+\)/gi, '')
-    .trim();
+  // Clean common formatting, OCR quirks & light grammar (rawDesc stays verbatim in collapsible quote)
+  overview = proofreadOverviewText(
+    overview
+      .replace(/\s+-\s*|\s*-\s+/g, '-')
+      .replace(/“\s+/g, '"')
+      .replace(/\s+”/g, '"')
+      .replace(/one of the leading/gi, 'an established')
+      .replace(/\s+\(\s*source:[^)]+\)/gi, '')
+      .trim()
+  );
 
   // 2. Extract Business at a Glance fields
   const glance = [];
@@ -2249,7 +2310,7 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
   slidePanel.append(sourceLine(ipo, ipo.sourceIds, freshnessAt));
 }
 
-return {formatPromoterName,getPromoterInitials,extractPromoterRole,getPromoterExperience,getReportedBusinessDetails,renderBusinessSlide};})();
+return {formatPromoterName,getPromoterInitials,extractPromoterRole,getPromoterExperience,proofreadOverviewText,getReportedBusinessDetails,renderBusinessSlide};})();
 modules["src/components/performance-view.js"]=(()=>{// Performance view: transforms raw financial observations into an intuitive,
 // mobile-first financial performance experience for retail IPO investors.
 const { financialPeriod, financialValue }=modules["src/domain/financial-story.js"];
@@ -3451,7 +3512,7 @@ function renderCompositionCard(ipo, { el, minimalCards = false }) {
 
 return {formatMilestoneDate,calculateMinimumInvestment,getIssueSizeDetails,getIssueCompositionDetails,renderOverviewTimeline,renderInvestmentSummary,renderCompositionCard};})();
 modules["src/components/ipo-card.js"]=(()=>{const {informationFreshness}=modules["src/domain/data-freshness.js"];
-const {financialStories,financialPeriod,financialValue,financialPages,consolidateFinancialStories}=modules["src/domain/financial-story.js"];
+const {financialStories,financialPeriod,financialValue,financialPages,consolidateFinancialStories,valuationRatios}=modules["src/domain/financial-story.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
 const {slideAllotmentCta}=modules["src/domain/allotment-status.js"];
 const {closingDayCountdown,swipeDirection}=modules["src/domain/research-actions.js"];
@@ -3632,9 +3693,9 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
  if(ipo.offerTerms?.basis==='calculated_upper_band_ceiling')offer.append(el('p','Calculated from disclosed terms at the upper band; discounts are not deducted. Final proceeds remain pending.','muted calculation-note'));
  const business=slide('Business & people');
  renderBusinessSlide(ipo,business,{el,safeLink,sourceLine,isEnrichmentNote,minimalCards});
- const stories=financialStories(ipo.observations);const {stories:groupedStories,totalIncomeStory}=consolidateFinancialStories(stories);const financialPanels=[];const pages=financialPages(groupedStories);
+ const stories=financialStories(ipo.observations);const {stories:groupedStories,totalIncomeStory}=consolidateFinancialStories(stories);const financialPanels=[];const pages=financialPages(groupedStories);const ratios=valuationRatios(ipo);let ratiosRendered=false;
  if(!stories.length){const panel=slide('Financials & valuation');panel.classList.add('financial-slide');panel.append(el('p','Financial information is not available from the current sources.','value-unavailable'));financialPanels.push(panel);}
- for(const page of pages){const panel=slide(page.title);panel.classList.add('financial-slide');financialPanels.push(panel);const isBusinessPerformance=page.title==='Business performance'||(page.metrics.some(m=>/sales|revenue/i.test(m.title))&&page.metrics.some(m=>/profit|pat/i.test(m.title)));if(isBusinessPerformance){renderBusinessPerformanceSlide(ipo,panel,page,{el,safeLink,sourceLine,totalIncomeStory});continue;}for(const story of page.metrics){const tile=el('section',undefined,'financial-tile');const heading=el('div',undefined,'financial-heading');heading.append(el('h5',story.title));const turnedNegative=story.prior?.value>0&&story.current?.value<0;if(turnedNegative){const badge=el('span','Turned negative','financial-change');badge.dataset.trend='negative';heading.append(badge);}else if(story.change){const change=story.change.value;const isPos=change>0;const badgeText=`${isPos?'▲ +':change<0?'▼ ':''}${Math.abs(change).toFixed(1)}${story.change.unit}${story.change.unit==='%'?' YoY':''}`;const changeBadge=el('span',badgeText,'financial-change');changeBadge.dataset.trend=isPos?'positive':change<0?'negative':'neutral';heading.append(changeBadge);}tile.append(heading);if(story.recent){tile.append(el('p',`Latest interim (${formatFinancialPeriod(story.recent.period).label}): ${financialValue(story.recent)}${/^[HQ]/.test(story.recent.period)?' · not annualised':''}`,'financial-recent financial-recent-highlight'));}const hasComparison=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&story.current.value>0&&story.prior.value>0;const hasZeroCrossing=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&(story.current.value<0||story.prior.value<0);if(hasComparison){const maxVal=Math.max(story.current.value,story.prior.value);const currPct=Math.max(10,Math.round((story.current.value/maxVal)*100));const priorPct=Math.max(10,Math.round((story.prior.value/maxVal)*100));const isGrowth=story.current.value>=story.prior.value;const stack=el('div',undefined,'financial-comparison-stack');const latestRow=el('div',undefined,'financial-comparison-row comparison-row-latest');const latestHeader=el('div',undefined,'comparison-row-header');const latestLabel=el('span',formatFinancialPeriod(story.current.period).label,'comparison-period-label');const latestVal=el('strong',financialValue(story.current),'comparison-value');latestHeader.append(latestLabel,latestVal);const latestTrack=el('div',undefined,'comparison-bar-track');latestTrack.setAttribute('aria-hidden','true');const latestFill=el('div',undefined,`comparison-bar-fill ${isGrowth?'bar-latest-up':'bar-latest-down'}`);latestFill.style.width=`${currPct}%`;latestTrack.append(latestFill);latestRow.append(latestHeader,latestTrack);const priorRow=el('div',undefined,'financial-comparison-row comparison-row-prior');const priorHeader=el('div',undefined,'comparison-row-header');const priorLabel=el('span',formatFinancialPeriod(story.prior.period).label,'comparison-period-label');const priorVal=el('span',financialValue(story.prior),'comparison-value');priorHeader.append(priorLabel,priorVal);const priorTrack=el('div',undefined,'comparison-bar-track');priorTrack.setAttribute('aria-hidden','true');const priorFill=el('div',undefined,'comparison-bar-fill bar-prior');priorFill.style.width=`${priorPct}%`;priorTrack.append(priorFill);priorRow.append(priorHeader,priorTrack);stack.append(latestRow,priorRow);tile.append(stack);}else if(hasZeroCrossing){renderZeroBaselineComparison(tile,{currentObs:story.current,priorObs:story.prior,el,positiveWord:/cash/i.test(story.title)?'Inflow':'Positive',negativeWord:/cash/i.test(story.title)?'Outflow':'Negative',ariaLabel:`${story.title} comparison`});}else{const pair=el('dl',undefined,'financial-pair');pair.append(metric(formatFinancialPeriod(story.current.period).label,story.conflicted?'Conflicting values':financialValue(story.current)),metric(story.prior?formatFinancialPeriod(story.prior.period).label:'Prior period',financialValue(story.prior)));tile.append(pair);}tile.append(el('p',story.meaning,'financial-meaning'));for(const o of story.observations)tile.append(sourceLine(ipo,o.sourceIds,o.observedAt));panel.append(tile);}}
+ for(const page of pages){const panel=slide(page.title);panel.classList.add('financial-slide');financialPanels.push(panel);const isBusinessPerformance=page.title==='Business performance'||(page.metrics.some(m=>/sales|revenue/i.test(m.title))&&page.metrics.some(m=>/profit|pat/i.test(m.title)));if(isBusinessPerformance){renderBusinessPerformanceSlide(ipo,panel,page,{el,safeLink,sourceLine,totalIncomeStory});continue;}if(!ratiosRendered&&ratios&&page.metrics.some(m=>m.section==='Valuation & returns'||m.section==='Per-share figures'||m.section==='Financial position')){ratiosRendered=true;const card=el('section',undefined,'valuation-ratios-card');card.setAttribute('aria-label','Valuation ratios at upper band');const head=el('div',undefined,'valuation-ratios-head');head.append(el('span','VALUATION RATIOS','valuation-ratios-eyebrow'));if(ratios.upperBand)head.append(el('span',`At upper band ₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(ratios.upperBand)}`,'valuation-ratios-badge'));const grid=el('div',undefined,'valuation-ratios-grid');for(const r of ratios.items){const cell=el('div',undefined,'valuation-ratio-cell');cell.append(el('span',r.label,'valuation-ratio-label'),el('strong',r.value,'valuation-ratio-value'),el('span',r.sub,'valuation-ratio-sub'));grid.append(cell);}card.append(head,grid,el('p','From disclosed RHP metrics; ratios alone are not investment advice.','valuation-ratios-note'));panel.append(card);}for(const story of page.metrics){const tile=el('section',undefined,'financial-tile');const heading=el('div',undefined,'financial-heading');heading.append(el('h5',story.title));const turnedNegative=story.prior?.value>0&&story.current?.value<0;if(turnedNegative){const badge=el('span','Turned negative','financial-change');badge.dataset.trend='negative';heading.append(badge);}else if(story.change){const change=story.change.value;const isPos=change>0;const badgeText=`${isPos?'▲ +':change<0?'▼ ':''}${Math.abs(change).toFixed(1)}${story.change.unit}${story.change.unit==='%'?' YoY':''}`;const changeBadge=el('span',badgeText,'financial-change');changeBadge.dataset.trend=isPos?'positive':change<0?'negative':'neutral';heading.append(changeBadge);}tile.append(heading);if(story.recent){tile.append(el('p',`Latest interim (${formatFinancialPeriod(story.recent.period).label}): ${financialValue(story.recent)}${/^[HQ]/.test(story.recent.period)?' · not annualised':''}`,'financial-recent financial-recent-highlight'));}const hasComparison=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&story.current.value>0&&story.prior.value>0;const hasZeroCrossing=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&(story.current.value<0||story.prior.value<0);if(hasComparison){const maxVal=Math.max(story.current.value,story.prior.value);const currPct=Math.max(10,Math.round((story.current.value/maxVal)*100));const priorPct=Math.max(10,Math.round((story.prior.value/maxVal)*100));const isGrowth=story.current.value>=story.prior.value;const stack=el('div',undefined,'financial-comparison-stack');const latestRow=el('div',undefined,'financial-comparison-row comparison-row-latest');const latestHeader=el('div',undefined,'comparison-row-header');const latestLabel=el('span',formatFinancialPeriod(story.current.period).label,'comparison-period-label');const latestVal=el('strong',financialValue(story.current),'comparison-value');latestHeader.append(latestLabel,latestVal);const latestTrack=el('div',undefined,'comparison-bar-track');latestTrack.setAttribute('aria-hidden','true');const latestFill=el('div',undefined,`comparison-bar-fill ${isGrowth?'bar-latest-up':'bar-latest-down'}`);latestFill.style.width=`${currPct}%`;latestTrack.append(latestFill);latestRow.append(latestHeader,latestTrack);const priorRow=el('div',undefined,'financial-comparison-row comparison-row-prior');const priorHeader=el('div',undefined,'comparison-row-header');const priorLabel=el('span',formatFinancialPeriod(story.prior.period).label,'comparison-period-label');const priorVal=el('span',financialValue(story.prior),'comparison-value');priorHeader.append(priorLabel,priorVal);const priorTrack=el('div',undefined,'comparison-bar-track');priorTrack.setAttribute('aria-hidden','true');const priorFill=el('div',undefined,'comparison-bar-fill bar-prior');priorFill.style.width=`${priorPct}%`;priorTrack.append(priorFill);priorRow.append(priorHeader,priorTrack);stack.append(latestRow,priorRow);tile.append(stack);}else if(hasZeroCrossing){renderZeroBaselineComparison(tile,{currentObs:story.current,priorObs:story.prior,el,positiveWord:/cash/i.test(story.title)?'Inflow':'Positive',negativeWord:/cash/i.test(story.title)?'Outflow':'Negative',ariaLabel:`${story.title} comparison`});}else{const pair=el('dl',undefined,'financial-pair');pair.append(metric(formatFinancialPeriod(story.current.period).label,story.conflicted?'Conflicting values':financialValue(story.current)),metric(story.prior?formatFinancialPeriod(story.prior.period).label:'Prior period',financialValue(story.prior)));tile.append(pair);}tile.append(el('p',story.meaning,'financial-meaning'));for(const o of story.observations)tile.append(sourceLine(ipo,o.sourceIds,o.observedAt));panel.append(tile);}}
  const subscription=slide('Subscription snapshot');subscription.classList.add('subscription-slide');const subs=ipo.observations.filter(o=>o.key.startsWith('subscription'));if(!subs.length){subscription.append(el('p','Subscription: Unavailable','value-unavailable'));}else{const primary=subs.find(s=>s.key==='subscription_total')||subs.find(s=>s.key==='subscription_retail')||subs[0];const mult=Number(primary?.value);const g=subscriptionGaugeMetrics(mult);const heroCard=el('div',undefined,'subscription-analytics-card');const heroHeader=el('div',undefined,'subscription-hero-header');const categoryShort=formatSubscriptionCategory(primary?.label,primary?.key);heroHeader.append(el('span',categoryShort==='Total'?'TOTAL DEMAND':`${categoryShort.toUpperCase()} DEMAND`,'subscription-badge-eyebrow'));const statusPill=el('span',g.statusText,'subscription-demand-chip');statusPill.dataset.demand=g.demandTier;heroHeader.append(statusPill);const heroBody=el('div',undefined,'subscription-hero-body');const heroStat=el('div',observationValue(primary),'subscription-hero-number');const gaugeBox=el('div',undefined,'subscription-gauge-box');gaugeBox.setAttribute('aria-hidden','true');gaugeBox.innerHTML=`<div class="demand-bar-track"><span class="demand-base-tick"></span><div class="demand-bar-fill ${g.overBase?'oversubscribed':'standard'}" style="width:${g.fillPct}%"></div></div><div class="demand-scale-labels"><span>0×</span><span class="demand-target-marker">1.0× Base</span><span>${g.maxScaleLabel}</span></div>`;heroBody.append(heroStat,gaugeBox);heroCard.append(heroHeader,heroBody);subscription.append(heroCard);const catList=el('div',undefined,'subscription-categories');for(const o of subs){const row=el('div',undefined,'subscription-cat-row');const shortLabel=formatSubscriptionCategory(o.label,o.key);const labelSpan=el('span',shortLabel,'subscription-cat-label');labelSpan.title=o.label;row.append(labelSpan,el('strong',observationValue(o),'subscription-cat-val'));catList.append(row,sourceLine(ipo,o.sourceIds,o.observedAt));}subscription.append(catList);}const subscriptionFreshness=el('p',undefined,'muted data-freshness');subscription.append(subscriptionFreshness,el('p','Subscription is demand at observation; it does not predict returns.','muted presentation-disclaimer'));
  const evidence=slide('Evidence & risks');
  renderEvidenceSlide(ipo, evidence, { el, safeLink, sourceLine, isEnrichmentNote });
