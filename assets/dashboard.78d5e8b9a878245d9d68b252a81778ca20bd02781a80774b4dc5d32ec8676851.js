@@ -1178,16 +1178,34 @@ function financialStories(observations=[]){
  });
 }
 
+/** Consolidate Total income with Sales when Business performance is shown without EBITDA. */
+function consolidateFinancialStories(stories=[]){
+ const hasSales=stories.some(s=>s.section==='Business performance'&&/sales|revenue/i.test(s.title));
+ const hasEbitda=stories.some(s=>/\bebitda\b/i.test(s.title));
+ const totalIncome=stories.find(s=>/^Total income\b/i.test(s.title));
+ if(!hasSales||hasEbitda||!totalIncome)return {stories,totalIncomeStory:null};
+ return {stories:stories.filter(s=>s!==totalIncome),totalIncomeStory:totalIncome};
+}
+
 // Six financial pages leave room for offer, business, demand and source pages.
 function financialPages(stories){
  const order=['Business performance','Cash & funding','Valuation & returns','Financial position','Per-share figures','Operating performance','Other financials'];
  const ranked=[...stories].sort((a,b)=>Number(/regulatory basis|discontinued/.test(a.title))-Number(/regulatory basis|discontinued/.test(b.title))||order.indexOf(a.section)-order.indexOf(b.section));
  const selected=ranked.slice(0,12),pages=[];
- for(let i=0;i<selected.length;i+=2){const metrics=selected.slice(i,i+2);pages.push({title:metrics.every(m=>m.section===metrics[0].section)?metrics[0].section:'Financial snapshot',metrics});}
+ const balanceSections=new Set(['Financial position','Per-share figures','Valuation & returns']);
+ for(let i=0;i<selected.length;i+=2){
+  const metrics=selected.slice(i,i+2);
+  const title=metrics.every(m=>m.section===metrics[0].section)
+   ?metrics[0].section
+   :metrics.every(m=>balanceSections.has(m.section))
+    ?'Balance sheet & valuation'
+    :'Financial highlights';
+  pages.push({title,metrics});
+ }
  return pages;
 }
 
-return {financialPeriod,financialValue,financialStories,financialPages};})();
+return {financialPeriod,financialValue,financialStories,consolidateFinancialStories,financialPages};})();
 modules["src/domain/allotment-status.js"]=(()=>{const {validTimestamp}=modules["src/domain/validation.js"];
 const isApplied = record => record
   ? (Object.hasOwn(record, 'appliedAt') ? Boolean(record.appliedAt) : Boolean(record.application))
@@ -1320,12 +1338,24 @@ function parseFinding(note, ipo) {
     }
   }
 
+  const isWebsiteClaim = !sourceDoc && (
+    /^official company website\b/i.test(text) ||
+    /^website company milestone\b/i.test(text)
+  );
+
   // Classification
   let classification = 'Verified Fact';
   let badgeClass = 'badge-fact';
   if (note.kind === 'analysis') {
     classification = 'Editorial Analysis';
     badgeClass = 'badge-analysis';
+  } else if (isWebsiteClaim) {
+    classification = 'Company Claim';
+    badgeClass = 'badge-website';
+    if (ipo.companyWebsite) {
+      sourceUrl = ipo.companyWebsite;
+      docLabel = 'Company website';
+    }
   } else if (text.toLowerCase().includes('issuer risk disclosure') || sourceDoc) {
     classification = 'Issuer Disclosure';
     badgeClass = 'badge-disclosure';
@@ -1429,15 +1459,31 @@ function parseFinding(note, ipo) {
     heading = 'Regulatory permits and compliance obligations';
     summary = 'Operations depend on maintaining statutory licences, safety clearances, and pricing compliance.';
     whyItMatters = 'Delays or failure to renew key certifications can prevent manufacturing and commercial product distribution.';
+  } else if (lower.includes('do not own certain premises') || lower.includes('termination of such lease') || lower.includes('leased premises')) {
+    heading = 'Leased premises and operational continuity risk';
+    summary = cleanText;
+    whyItMatters = 'Termination, non-renewal, or rent escalations on leased facilities may disrupt operations.';
+  } else if (isWebsiteClaim) {
+    const claimBody = cleanText.replace(/^(?:official company website|website company milestone)\s*(?:·|-|:)\s*/i, '').trim() || cleanText;
+    heading = /^website company milestone\b/i.test(text)
+      ? 'Milestone stated on company website'
+      : 'Self-description from company website';
+    summary = claimBody;
+    whyItMatters = 'Self-published statement from the issuer website; verify independently against the RHP and exchange filings.';
   } else if (note.kind === 'analysis') {
     heading = 'Editorial research review';
     summary = cleanText;
     whyItMatters = 'Investors should evaluate historical financial metrics alongside current offer valuation and competitive risks.';
   } else {
-    // Algorithmic extractor for any other disclosure
+    // Fallback without repeating identical truncated clause in both heading and summary
     const sentences = cleanText.split(/(?<=[.!?])\s+/);
-    heading = sentences[0].length > 58 ? sentences[0].slice(0, 55) + '...' : sentences[0];
-    summary = sentences[0];
+    if (sentences[0].length > 58) {
+      heading = classification === 'Issuer Disclosure' ? 'Offer document disclosure' : 'Filing observation';
+      summary = cleanText;
+    } else {
+      heading = sentences[0];
+      summary = sentences.slice(1).join(' ') || cleanText;
+    }
     whyItMatters = 'Review this documented operational disclosure to evaluate its potential impact on long-term business performance.';
   }
 
@@ -1449,8 +1495,8 @@ function parseFinding(note, ipo) {
     badgeClass,
     verbatimText: cleanText,
     whyItMatters,
-    sourceDoc: sourceDoc || docLabel,
-    pageRef: pageRef || 'Official disclosure',
+    sourceDoc: isWebsiteClaim ? 'Company website' : (sourceDoc || docLabel),
+    pageRef: isWebsiteClaim ? 'Issuer website' : (pageRef || 'Official disclosure'),
     sourceUrl: sourceUrl || null,
     sourceIds: note.sourceIds,
     observedAt: note.observedAt
@@ -1556,11 +1602,11 @@ function renderEvidenceSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
   const allParsed = rawNotes.map(n => parseFinding(n, ipo));
   const findings = allParsed.filter(p => !p.isDiscovery);
 
-  // Deduplicate findings with identical headings
+  // Deduplicate findings with identical heading and opening summary
   const seenHeadings = new Set();
   const uniqueFindings = [];
   for (const f of findings) {
-    const key = f.heading.toLowerCase();
+    const key = `${f.heading.toLowerCase()}::${f.summary.slice(0, 60).toLowerCase()}`;
     if (!seenHeadings.has(key)) {
       seenHeadings.add(key);
       uniqueFindings.push(f);
@@ -1677,7 +1723,8 @@ function renderEvidenceSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
   }
   if (ipo.documents && ipo.documents.length) {
     for (const doc of ipo.documents) {
-      const docLink = safeLink(doc.label, doc.url);
+      const cleanLabel = String(doc.label || 'Official document').replace(/\brhp\b/gi, 'RHP').replace(/\bdrhp\b/gi, 'DRHP');
+      const docLink = safeLink(cleanLabel, doc.url);
       docLink.classList.add('doc-chip');
       chipsGroup.append(docLink);
     }
@@ -1820,8 +1867,8 @@ function getReportedBusinessDetails(ipo) {
 
   // 1. Transform raw text into objective, neutral third-person overview
   let overview = rawDesc;
-  if (/^we are\s+(?:a|an)\s+/i.test(overview)) {
-    overview = overview.replace(/^we are\s+(?:a|an)\s+/i, 'The company is a ');
+  if (/^we are\s+(a|an)\s+/i.test(overview)) {
+    overview = overview.replace(/^we are\s+(a|an)\s+/i, (_, art) => `The company is ${art.toLowerCase()} `);
   } else if (/^we are\s+/i.test(overview)) {
     overview = overview.replace(/^we are\s+/i, 'The company is ');
   } else if (/^we operate\s+/i.test(overview)) {
@@ -1956,27 +2003,34 @@ function renderBusinessSlide(ipo, slidePanel, { el, safeLink, sourceLine, isEnri
   slidePanel.append(overviewCard);
 
   // C. Business at a Glance Grid
-  if (businessData.glance.length > 0) {
+  const hasOfficialSector = ipo.sector && ipo.sector !== 'null' && ipo.sector.toLowerCase() !== 'unavailable';
+  const duplicateSectorActivity = hasOfficialSector && businessData.glance.some(
+    item => item.label === 'Activity' && item.value.trim().toLowerCase() === ipo.sector.trim().toLowerCase()
+  );
+
+  if (businessData.glance.length > 0 || hasOfficialSector) {
     const glanceSection = el('div', undefined, 'business-glance-grid');
     glanceSection.setAttribute('aria-label', 'Business at a glance');
 
     for (const item of businessData.glance) {
       const tile = el('div', undefined, 'glance-tile');
+      const label = duplicateSectorActivity && item.label === 'Activity' ? 'Sector & activity' : item.label;
       tile.append(
-        el('span', item.label, 'glance-label'),
+        el('span', label, 'glance-label'),
         el('strong', item.value, 'glance-value')
       );
       glanceSection.append(tile);
     }
 
-    // Add Sector / Classification status tile
-    const sectorTile = el('div', undefined, 'glance-tile');
-    const hasOfficialSector = ipo.sector && ipo.sector !== 'null' && ipo.sector.toLowerCase() !== 'unavailable';
-    sectorTile.append(
-      el('span', 'Official sector', 'glance-label'),
-      el('strong', hasOfficialSector ? ipo.sector : 'Pending exchange classification', hasOfficialSector ? 'glance-value' : 'glance-value text-muted')
-    );
-    glanceSection.append(sectorTile);
+    // Add Sector / Classification status tile only when distinct from Activity
+    if (!duplicateSectorActivity) {
+      const sectorTile = el('div', undefined, 'glance-tile');
+      sectorTile.append(
+        el('span', 'Official sector', 'glance-label'),
+        el('strong', hasOfficialSector ? ipo.sector : 'Pending exchange classification', hasOfficialSector ? 'glance-value' : 'glance-value text-muted')
+      );
+      glanceSection.append(sectorTile);
+    }
 
     slidePanel.append(glanceSection);
   }
@@ -2620,18 +2674,96 @@ function formatCurrencyCr(val) {
   return val < 0 ? `-₹${formatted} cr` : `₹${formatted} cr`;
 }
 
+/** Classify overall revenue/profit direction for accurate visual framing. */
+function getTrajectoryTone({ revAnalysis, profitAnalysis }) {
+  const negStatuses = new Set(['turned_loss_making', 'loss_widened', 'loss_making']);
+  if (negStatuses.has(profitAnalysis?.status)) return 'negative';
+  if (profitAnalysis?.status === 'profit_decline' && !revAnalysis?.isGrowth) return 'negative';
+  if (profitAnalysis?.status === 'turned_profitable' || (revAnalysis?.isGrowth && profitAnalysis?.status === 'profit_growth')) {
+    return 'positive';
+  }
+  if (profitAnalysis?.status === 'loss_narrowed' && revAnalysis?.isGrowth !== false) return 'positive';
+  return 'neutral';
+}
+
+/** Render bidirectional zero-baseline comparison scale for profit or cash flow swings across zero. */
+function renderZeroBaselineComparison(container, { currentObs, priorObs, el, positiveWord = 'Profit', negativeWord = 'Loss', ariaLabel = 'Zero-baseline comparison' }) {
+  if (!currentObs || !priorObs || !Number.isFinite(priorObs.value) || !Number.isFinite(currentObs.value)) return;
+  const periodDesc = formatFinancialPeriod(currentObs.period);
+  const prevDesc = formatFinancialPeriod(priorObs.period);
+  const currVal = currentObs.value;
+  const prevVal = priorObs.value;
+
+  const scaleCard = el('div', undefined, 'zero-baseline-container');
+  scaleCard.setAttribute('aria-label', ariaLabel);
+
+  const rowCurr = el('div', undefined, 'zero-scale-row');
+  const metaCurr = el('div', undefined, 'bar-meta-row');
+  metaCurr.append(
+    el('span', periodDesc.label, 'bar-period-label'),
+    el('strong', `${formatCurrencyCr(currVal)} (${currVal >= 0 ? positiveWord : negativeWord})`, currVal >= 0 ? 'bar-value-label text-positive' : 'bar-value-label text-negative')
+  );
+
+  const rowPrior = el('div', undefined, 'zero-scale-row');
+  const metaPrior = el('div', undefined, 'bar-meta-row');
+  metaPrior.append(
+    el('span', prevDesc.label, 'bar-period-label text-muted'),
+    el('span', `${formatCurrencyCr(prevVal)} (${prevVal >= 0 ? positiveWord : negativeWord})`, prevVal >= 0 ? 'bar-value-label text-muted' : 'bar-value-label text-negative-muted')
+  );
+
+  const minVal = Math.min(0, currVal, prevVal);
+  const maxVal = Math.max(0, currVal, prevVal);
+  const span = Math.max(0.01, maxVal - minVal);
+  const zeroPct = ((-minVal) / span) * 100;
+
+  const calcBarStyles = val => {
+    if (val >= 0) {
+      const widthPct = Math.max(6, Math.min(100 - zeroPct, (val / span) * 100));
+      return { left: `${zeroPct}%`, width: `${widthPct}%`, isNeg: false };
+    }
+    const widthPct = Math.max(6, Math.min(zeroPct, (Math.abs(val) / span) * 100));
+    const leftPct = Math.max(0, zeroPct - widthPct);
+    return { left: `${leftPct}%`, width: `${widthPct}%`, isNeg: true };
+  };
+
+  const buildTrack = (bar, prefix) => {
+    const track = el('div', undefined, 'zero-track');
+    track.setAttribute('aria-hidden', 'true');
+    const zeroLine = el('div', undefined, 'zero-line-marker');
+    zeroLine.style.left = `${zeroPct}%`;
+    const fill = el('div', undefined, `zero-fill ${bar.isNeg ? `fill-${prefix}loss` : `fill-${prefix}profit`}`);
+    fill.style.left = bar.left;
+    fill.style.width = bar.width;
+    track.append(zeroLine, fill);
+    return track;
+  };
+
+  rowCurr.append(metaCurr, buildTrack(calcBarStyles(currVal), ''));
+  rowPrior.append(metaPrior, buildTrack(calcBarStyles(prevVal), 'prior-'));
+
+  const scaleLegend = el('div', undefined, 'zero-scale-legend');
+  scaleLegend.append(
+    el('span', `◀ ${negativeWord} zone`, 'legend-loss'),
+    el('span', '0 (Baseline)', 'legend-zero'),
+    el('span', `${positiveWord} zone ▶`, 'legend-profit')
+  );
+
+  scaleCard.append(rowCurr, rowPrior, scaleLegend);
+  container.append(scaleCard);
+}
+
 /**
  * Renders the flagship Business Performance Slide.
  */
-function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, sourceLine }) {
+function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, sourceLine, totalIncomeStory = null }) {
   slidePanel.classList.add('performance-slide');
 
   // Eyebrow and Header
   const existingEyebrow = slidePanel.querySelector('.eyebrow');
   if (existingEyebrow) {
-    existingEyebrow.textContent = 'FINANCIAL SNAPSHOT';
+    existingEyebrow.textContent = 'FINANCIAL PERFORMANCE';
   } else {
-    slidePanel.append(el('p', 'FINANCIAL SNAPSHOT', 'eyebrow'));
+    slidePanel.append(el('p', 'FINANCIAL PERFORMANCE', 'eyebrow'));
   }
 
   const existingH4 = slidePanel.querySelector('h4');
@@ -2656,10 +2788,12 @@ function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, s
   const revAnalysis = analyzeRevenue(currentRevObs, priorRevObs);
   const profitAnalysis = analyzeProfitability(currentProfitObs, priorProfitObs);
   const margin = calculateProfitMargin(currentRevObs, currentProfitObs);
+  const tone = getTrajectoryTone({ revAnalysis, profitAnalysis });
 
   // LEVEL 1: Financial Snapshot ("What this means" Callout)
-  const insightCard = el('div', undefined, 'performance-insight-card');
-  const insightIcon = el('span', '💡', 'insight-icon');
+  const insightCard = el('div', undefined, `performance-insight-card insight-${tone}`);
+  insightCard.dataset.tone = tone;
+  const insightIcon = el('span', tone === 'positive' ? '▲' : tone === 'negative' ? '▼' : '•', 'insight-icon');
   insightIcon.setAttribute('aria-hidden', 'true');
   const insightBody = el('div', undefined, 'insight-body');
   insightBody.append(
@@ -2739,7 +2873,24 @@ function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, s
       salesCard.append(barStack);
     }
 
-    salesCard.append(el('p', revAnalysis.explanation, 'metric-takeaway-text'));
+    if (totalIncomeStory?.current) {
+      const tiChange = totalIncomeStory.change;
+      const tiTrend = tiChange ? ` (${tiChange.value > 0 ? '▲ +' : '▼ '}${Math.abs(tiChange.value).toFixed(1)}% YoY)` : '';
+      const tiRecent = totalIncomeStory.recent
+        ? ` · ${formatFinancialPeriod(totalIncomeStory.recent.period).shortLabel}: ${financialValue(totalIncomeStory.recent)}`
+        : '';
+      salesCard.append(
+        el(
+          'p',
+          `Total income (incl. other income): ${financialValue(totalIncomeStory.current)}${tiTrend}${tiRecent}`,
+          'metric-supplementary-income'
+        )
+      );
+    }
+
+    if (revAnalysis.status === 'standalone' || !priorRevObs || !Number.isFinite(revAnalysis.growthPct)) {
+      salesCard.append(el('p', revAnalysis.explanation, 'metric-takeaway-text'));
+    }
     slidePanel.append(salesCard);
   }
 
@@ -2778,82 +2929,18 @@ function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, s
     profitCard.append(heroRow);
 
     // Zero-Baseline Visual Scale (handles loss-to-profit, negative values, and zero accurately)
-    if (priorProfitObs && Number.isFinite(priorProfitObs.value)) {
-      const prevDesc = formatFinancialPeriod(priorProfitObs.period);
-      const currVal = currentProfitObs.value;
-      const prevVal = priorProfitObs.value;
+    renderZeroBaselineComparison(profitCard, {
+      currentObs: currentProfitObs,
+      priorObs: priorProfitObs,
+      el,
+      positiveWord: 'Profit',
+      negativeWord: 'Loss',
+      ariaLabel: 'Net profit zero-baseline comparison'
+    });
 
-      const scaleCard = el('div', undefined, 'zero-baseline-container');
-      scaleCard.setAttribute('aria-label', 'Net profit zero-baseline comparison');
-
-      // Grid with values & zero scale
-      const rowCurr = el('div', undefined, 'zero-scale-row');
-      const metaCurr = el('div', undefined, 'bar-meta-row');
-      metaCurr.append(
-        el('span', periodDesc.label, 'bar-period-label'),
-        el('strong', `${formatCurrencyCr(currVal)} (${currVal >= 0 ? 'Profit' : 'Loss'})`, currVal >= 0 ? 'bar-value-label text-positive' : 'bar-value-label text-negative')
-      );
-
-      const rowPrior = el('div', undefined, 'zero-scale-row');
-      const metaPrior = el('div', undefined, 'bar-meta-row');
-      metaPrior.append(
-        el('span', prevDesc.label, 'bar-period-label text-muted'),
-        el('span', `${formatCurrencyCr(prevVal)} (${prevVal >= 0 ? 'Profit' : 'Loss'})`, prevVal >= 0 ? 'bar-value-label text-muted' : 'bar-value-label text-negative-muted')
-      );
-
-      // Bidirectional Zero Baseline Track
-      // Min and max bounds for proportional zero line
-      const minVal = Math.min(0, currVal, prevVal);
-      const maxVal = Math.max(0, currVal, prevVal);
-      const span = Math.max(0.01, maxVal - minVal);
-      const zeroPct = ((-minVal) / span) * 100;
-
-      const calcBarStyles = val => {
-        if (val >= 0) {
-          const widthPct = Math.max(6, Math.min(100 - zeroPct, (val / span) * 100));
-          return { left: `${zeroPct}%`, width: `${widthPct}%`, isNeg: false };
-        } else {
-          const widthPct = Math.max(6, Math.min(zeroPct, (Math.abs(val) / span) * 100));
-          const leftPct = Math.max(0, zeroPct - widthPct);
-          return { left: `${leftPct}%`, width: `${widthPct}%`, isNeg: true };
-        }
-      };
-
-      const currBar = calcBarStyles(currVal);
-      const trackCurr = el('div', undefined, 'zero-track');
-      trackCurr.setAttribute('aria-hidden', 'true');
-      const zeroLineCurr = el('div', undefined, 'zero-line-marker');
-      zeroLineCurr.style.left = `${zeroPct}%`;
-      const fillCurr = el('div', undefined, `zero-fill ${currBar.isNeg ? 'fill-loss' : 'fill-profit'}`);
-      fillCurr.style.left = currBar.left;
-      fillCurr.style.width = currBar.width;
-      trackCurr.append(zeroLineCurr, fillCurr);
-      rowCurr.append(metaCurr, trackCurr);
-
-      const priorBar = calcBarStyles(prevVal);
-      const trackPrior = el('div', undefined, 'zero-track');
-      trackPrior.setAttribute('aria-hidden', 'true');
-      const zeroLinePrior = el('div', undefined, 'zero-line-marker');
-      zeroLinePrior.style.left = `${zeroPct}%`;
-      const fillPrior = el('div', undefined, `zero-fill ${priorBar.isNeg ? 'fill-prior-loss' : 'fill-prior-profit'}`);
-      fillPrior.style.left = priorBar.left;
-      fillPrior.style.width = priorBar.width;
-      trackPrior.append(zeroLinePrior, fillPrior);
-      rowPrior.append(metaPrior, trackPrior);
-
-      // Legend scale labels (Loss zone < 0 < Profit zone)
-      const scaleLegend = el('div', undefined, 'zero-scale-legend');
-      scaleLegend.append(
-        el('span', '◀ Net loss zone', 'legend-loss'),
-        el('span', '0 (Baseline)', 'legend-zero'),
-        el('span', 'Profit zone ▶', 'legend-profit')
-      );
-
-      scaleCard.append(rowCurr, rowPrior, scaleLegend);
-      profitCard.append(scaleCard);
+    if (!Number.isFinite(profitAnalysis.growthPct)) {
+      profitCard.append(el('p', profitAnalysis.explanation, 'metric-takeaway-text'));
     }
-
-    profitCard.append(el('p', profitAnalysis.explanation, 'metric-takeaway-text'));
     slidePanel.append(profitCard);
   }
 
@@ -2922,14 +3009,15 @@ function renderBusinessPerformanceSlide(ipo, slidePanel, page, { el, safeLink, s
   // Source line
   const allSourceIds = [
     ...(currentRevObs?.sourceIds || []),
-    ...(currentProfitObs?.sourceIds || [])
+    ...(currentProfitObs?.sourceIds || []),
+    ...(totalIncomeStory?.current?.sourceIds || [])
   ];
   const uniqueSourceIds = [...new Set(allSourceIds)];
-  const observedAt = currentProfitObs?.observedAt || currentRevObs?.observedAt || ipo.updatedAt;
+  const observedAt = currentProfitObs?.observedAt || currentRevObs?.observedAt || totalIncomeStory?.current?.observedAt || ipo.updatedAt;
   slidePanel.append(sourceLine(ipo, uniqueSourceIds, observedAt));
 }
 
-return {formatFinancialPeriod,analyzeProfitability,analyzeRevenue,calculateProfitMargin,generateFinancialInsight,formatCurrencyCr,renderBusinessPerformanceSlide};})();
+return {formatFinancialPeriod,analyzeProfitability,analyzeRevenue,calculateProfitMargin,generateFinancialInsight,formatCurrencyCr,getTrajectoryTone,renderZeroBaselineComparison,renderBusinessPerformanceSlide};})();
 modules["src/components/overview-view.js"]=(()=>{/**
  * overview-view.js
  * Sourced presentation of IPO timeline, investment summary metrics, and proportional issue composition.
@@ -3314,14 +3402,14 @@ function renderCompositionCard(ipo, { el, minimalCards = false }) {
 
 return {formatMilestoneDate,calculateMinimumInvestment,getIssueSizeDetails,getIssueCompositionDetails,renderOverviewTimeline,renderInvestmentSummary,renderCompositionCard};})();
 modules["src/components/ipo-card.js"]=(()=>{const {informationFreshness}=modules["src/domain/data-freshness.js"];
-const {financialStories,financialPeriod,financialValue,financialPages}=modules["src/domain/financial-story.js"];
+const {financialStories,financialPeriod,financialValue,financialPages,consolidateFinancialStories}=modules["src/domain/financial-story.js"];
 const {getLifecycle}=modules["src/domain/lifecycle.js"];
 const {slideAllotmentCta}=modules["src/domain/allotment-status.js"];
 const {closingDayCountdown,swipeDirection}=modules["src/domain/research-actions.js"];
 const {renderEnrichmentDetails,isEnrichmentNote}=modules["src/components/enrichment-slot.js"];
 const {renderEvidenceSlide}=modules["src/components/evidence-view.js"];
 const {renderBusinessSlide, getReportedBusinessDetails}=modules["src/components/business-view.js"];
-const {renderBusinessPerformanceSlide, formatFinancialPeriod}=modules["src/components/performance-view.js"];
+const {renderBusinessPerformanceSlide, renderZeroBaselineComparison, formatFinancialPeriod}=modules["src/components/performance-view.js"];
 const {renderOverviewTimeline, renderInvestmentSummary, renderCompositionCard}=modules["src/components/overview-view.js"];
 const compactDates=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short'});
 const dates = new Intl.DateTimeFormat('en-IN', {timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
@@ -3337,6 +3425,15 @@ function metric(label,value){const item=el('div',undefined,'metric');const unava
 function observationValue(o){if(o.value===null)return 'Unavailable';const val=Number.isFinite(o.value)?Number(o.value.toFixed(2)):o.value;return o.unit==='INR_cr'?`₹${val.toLocaleString('en-IN')} crore`:o.unit==='multiple'?`${val}×`:o.unit==='percent'?`${val}%`:`${val} ${o.unit}`;}
 function formatSubscriptionCategory(label='',key=''){const l=(label||'').toLowerCase(),k=(key||'').toLowerCase();if(l.includes('qualified')||l.includes('qib')||k.includes('qib'))return 'QIB';if(l.includes('non-institutional')||l.includes('nii')||k.includes('nii')||l.includes('hni'))return 'NII';if(l.includes('shareholder')||k.includes('shareholder'))return 'Shareholder';if(l.includes('employee')||k.includes('employee'))return 'Employee';if(l.includes('retail')||k.includes('retail'))return 'Retail';if(l.includes('total')||l.includes('overall')||k.includes('total'))return 'Total';return label.replace(/\s+subscription(?:\s+after\s+rejections)?/gi,'').trim()||label;}
 function sourceLine(ipo,ids,at){const line=el('details',undefined,'source-line');line.append(el('summary','Sources · As of '+(at&&ipo.timelinePrecision==='date'?dayDates.format(new Date(at))+' IST':formatDate(at))));for(const id of ids || []){const source=ipo.sources.find(s=>s.id===id);if(source)line.append(source.url?safeLink(source.label,source.url):el('span',source.label));}if(!ids?.length)line.append(el('span','Source: Unavailable'));return line;}
+/** Compute subscription gauge fill with 1.0x Base anchored strictly at 50% of track width. */
+function subscriptionGaugeMetrics(mult){
+ if(!Number.isFinite(mult)||mult<=0){return {fillPct:0,overBase:false,demandTier:'zero',statusText:'No bids recorded',maxScaleLabel:'2.0×+'};}
+ const val=Number(mult.toFixed(2));
+ if(mult<1.0){return {fillPct:Math.max(2,Math.round((mult/1.0)*50)),overBase:false,demandTier:'below',statusText:`${val}× Below 1×`,maxScaleLabel:'2.0×+'};}
+ const maxScale=mult<=2?2:mult<=5?5:mult<=10?10:Math.ceil(mult);
+ const fillPct=mult===1.0?50:Math.min(100,Math.round(50+((mult-1.0)/(maxScale-1.0))*50));
+ return {fillPct,overBase:true,demandTier:'high',statusText:`${val}× Booked`,maxScaleLabel:`${maxScale}×`};
+}
 function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=()=>{},onShare=()=>{},onLike=()=>{},onComment=()=>{},currentPreview=false,minimalCards=false}={}) {
  const item=el('li',undefined,'ipo-card');item.id='ipo-'+ipo.id;item.dataset.ipoId=ipo.id;item.dataset.segment=ipo.segment==='sme'?'sme':'mainboard';
  const article=el('article');article.setAttribute('aria-labelledby',item.id+'-name');
@@ -3486,13 +3583,13 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
  if(ipo.offerTerms?.basis==='calculated_upper_band_ceiling')offer.append(el('p','Calculated from disclosed terms at the upper band; discounts are not deducted. Final proceeds remain pending.','muted calculation-note'));
  const business=slide('Business & people');
  renderBusinessSlide(ipo,business,{el,safeLink,sourceLine,isEnrichmentNote,minimalCards});
- const stories=financialStories(ipo.observations);const financialPanels=[];const pages=financialPages(stories);
+ const stories=financialStories(ipo.observations);const {stories:groupedStories,totalIncomeStory}=consolidateFinancialStories(stories);const financialPanels=[];const pages=financialPages(groupedStories);
  if(!stories.length){const panel=slide('Financials & valuation');panel.classList.add('financial-slide');panel.append(el('p','Financial information is not available from the current sources.','value-unavailable'));financialPanels.push(panel);}
- for(const page of pages){const panel=slide(page.title);panel.classList.add('financial-slide');financialPanels.push(panel);const isBusinessPerformance=page.title==='Business performance'||(page.metrics.some(m=>/sales|revenue/i.test(m.title))&&page.metrics.some(m=>/profit|pat/i.test(m.title)));if(isBusinessPerformance){renderBusinessPerformanceSlide(ipo,panel,page,{el,safeLink,sourceLine});continue;}for(const story of page.metrics){const tile=el('section',undefined,'financial-tile');const heading=el('div',undefined,'financial-heading');heading.append(el('h5',story.title));if(story.change){const change=story.change.value;const isPos=change>0;const changeBadge=el('span',`${isPos?'▲ +':'▼ '}${change.toFixed(1)}${story.change.unit}${story.change.unit==='%'?' YoY':''}`,'financial-change');changeBadge.dataset.trend=isPos?'positive':change<0?'negative':'neutral';heading.append(changeBadge);}tile.append(heading);const hasComparison=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&story.current.value>0&&story.prior.value>0;if(hasComparison){const maxVal=Math.max(story.current.value,story.prior.value);const currPct=Math.max(10,Math.round((story.current.value/maxVal)*100));const priorPct=Math.max(10,Math.round((story.prior.value/maxVal)*100));const isGrowth=story.current.value>=story.prior.value;const stack=el('div',undefined,'financial-comparison-stack');const latestRow=el('div',undefined,'financial-comparison-row comparison-row-latest');const latestHeader=el('div',undefined,'comparison-row-header');const latestLabel=el('span',formatFinancialPeriod(story.current.period).label,'comparison-period-label');const latestVal=el('strong',financialValue(story.current),'comparison-value');latestHeader.append(latestLabel,latestVal);const latestTrack=el('div',undefined,'comparison-bar-track');latestTrack.setAttribute('aria-hidden','true');const latestFill=el('div',undefined,`comparison-bar-fill ${isGrowth?'bar-latest-up':'bar-latest-down'}`);latestFill.style.width=`${currPct}%`;latestTrack.append(latestFill);latestRow.append(latestHeader,latestTrack);const priorRow=el('div',undefined,'financial-comparison-row comparison-row-prior');const priorHeader=el('div',undefined,'comparison-row-header');const priorLabel=el('span',formatFinancialPeriod(story.prior.period).label,'comparison-period-label');const priorVal=el('span',financialValue(story.prior),'comparison-value');priorHeader.append(priorLabel,priorVal);const priorTrack=el('div',undefined,'comparison-bar-track');priorTrack.setAttribute('aria-hidden','true');const priorFill=el('div',undefined,'comparison-bar-fill bar-prior');priorFill.style.width=`${priorPct}%`;priorTrack.append(priorFill);priorRow.append(priorHeader,priorTrack);stack.append(latestRow,priorRow);tile.append(stack);}else{const pair=el('dl',undefined,'financial-pair');pair.append(metric(formatFinancialPeriod(story.current.period).label,story.conflicted?'Conflicting values':financialValue(story.current)),metric(story.prior?formatFinancialPeriod(story.prior.period).label:'Prior period',financialValue(story.prior)));tile.append(pair);}tile.append(el('p',story.meaning,'financial-meaning'));if(story.recent)tile.append(el('p',`Latest ${formatFinancialPeriod(story.recent.period).label}: ${financialValue(story.recent)}${/^[HQ]/.test(story.recent.period)?' · not annualised':''}`,'financial-recent'));for(const o of story.observations)tile.append(sourceLine(ipo,o.sourceIds,o.observedAt));panel.append(tile);}}
- const subscription=slide('Subscription snapshot');const subs=ipo.observations.filter(o=>o.key.startsWith('subscription'));if(!subs.length){subscription.append(el('p','Subscription: Unavailable','value-unavailable'));}else{const primary=subs.find(s=>s.key==='subscription_total')||subs.find(s=>s.key==='subscription_retail')||subs[0];const mult=Number(primary?.value);const heroCard=el('div',undefined,'subscription-analytics-card');const heroHeader=el('div',undefined,'subscription-hero-header');const categoryShort=formatSubscriptionCategory(primary?.label,primary?.key);heroHeader.append(el('span',categoryShort==='Total'?'TOTAL DEMAND':`${categoryShort.toUpperCase()} DEMAND`,'subscription-badge-eyebrow'));if(Number.isFinite(mult)){const statusPill=el('span',mult>=1.0?(mult>1.0?`${Number(mult.toFixed(2))}× Booked`:'1.0× Booked'):(mult>0?`${Number(mult.toFixed(2))}× Subscribed`:'No bids recorded'),'subscription-demand-chip');statusPill.dataset.demand=mult>=1.0?'high':mult>0?'moderate':'zero';heroHeader.append(statusPill);}const heroBody=el('div',undefined,'subscription-hero-body');const heroStat=el('div',observationValue(primary),'subscription-hero-number');const gaugeBox=el('div',undefined,'subscription-gauge-box');gaugeBox.setAttribute('aria-hidden','true');const fillWidth=Number.isFinite(mult)?Math.min(100,Math.round((mult/1.0)*100)):0;gaugeBox.innerHTML=`<div class="demand-bar-track"><div class="demand-bar-fill ${mult>=1.0?'oversubscribed':'standard'}" style="width:${fillWidth}%"></div></div><div class="demand-scale-labels"><span>0×</span><span class="demand-target-marker">1.0× Base</span><span>${Number.isFinite(mult)&&mult>1.0?Number(mult.toFixed(2))+'×':'1.0×+'}</span></div>`;heroBody.append(heroStat,gaugeBox);heroCard.append(heroHeader,heroBody);subscription.append(heroCard);const catList=el('div',undefined,'subscription-categories');for(const o of subs){const row=el('div',undefined,'subscription-cat-row');const shortLabel=formatSubscriptionCategory(o.label,o.key);const labelSpan=el('span',shortLabel,'subscription-cat-label');labelSpan.title=o.label;row.append(labelSpan,el('strong',observationValue(o),'subscription-cat-val'));catList.append(row,sourceLine(ipo,o.sourceIds,o.observedAt));}subscription.append(catList);}const subscriptionFreshness=el('p',undefined,'muted data-freshness');subscription.append(subscriptionFreshness,el('p','Subscription is demand at observation; it does not predict returns.','muted presentation-disclaimer'));
+ for(const page of pages){const panel=slide(page.title);panel.classList.add('financial-slide');financialPanels.push(panel);const isBusinessPerformance=page.title==='Business performance'||(page.metrics.some(m=>/sales|revenue/i.test(m.title))&&page.metrics.some(m=>/profit|pat/i.test(m.title)));if(isBusinessPerformance){renderBusinessPerformanceSlide(ipo,panel,page,{el,safeLink,sourceLine,totalIncomeStory});continue;}for(const story of page.metrics){const tile=el('section',undefined,'financial-tile');const heading=el('div',undefined,'financial-heading');heading.append(el('h5',story.title));const turnedNegative=story.prior?.value>0&&story.current?.value<0;if(turnedNegative){const badge=el('span','Turned negative','financial-change');badge.dataset.trend='negative';heading.append(badge);}else if(story.change){const change=story.change.value;const isPos=change>0;const badgeText=`${isPos?'▲ +':change<0?'▼ ':''}${Math.abs(change).toFixed(1)}${story.change.unit}${story.change.unit==='%'?' YoY':''}`;const changeBadge=el('span',badgeText,'financial-change');changeBadge.dataset.trend=isPos?'positive':change<0?'negative':'neutral';heading.append(changeBadge);}tile.append(heading);const hasComparison=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&story.current.value>0&&story.prior.value>0;const hasZeroCrossing=!story.conflicted&&story.prior&&Number.isFinite(story.current?.value)&&Number.isFinite(story.prior?.value)&&(story.current.value<0||story.prior.value<0);if(hasComparison){const maxVal=Math.max(story.current.value,story.prior.value);const currPct=Math.max(10,Math.round((story.current.value/maxVal)*100));const priorPct=Math.max(10,Math.round((story.prior.value/maxVal)*100));const isGrowth=story.current.value>=story.prior.value;const stack=el('div',undefined,'financial-comparison-stack');const latestRow=el('div',undefined,'financial-comparison-row comparison-row-latest');const latestHeader=el('div',undefined,'comparison-row-header');const latestLabel=el('span',formatFinancialPeriod(story.current.period).label,'comparison-period-label');const latestVal=el('strong',financialValue(story.current),'comparison-value');latestHeader.append(latestLabel,latestVal);const latestTrack=el('div',undefined,'comparison-bar-track');latestTrack.setAttribute('aria-hidden','true');const latestFill=el('div',undefined,`comparison-bar-fill ${isGrowth?'bar-latest-up':'bar-latest-down'}`);latestFill.style.width=`${currPct}%`;latestTrack.append(latestFill);latestRow.append(latestHeader,latestTrack);const priorRow=el('div',undefined,'financial-comparison-row comparison-row-prior');const priorHeader=el('div',undefined,'comparison-row-header');const priorLabel=el('span',formatFinancialPeriod(story.prior.period).label,'comparison-period-label');const priorVal=el('span',financialValue(story.prior),'comparison-value');priorHeader.append(priorLabel,priorVal);const priorTrack=el('div',undefined,'comparison-bar-track');priorTrack.setAttribute('aria-hidden','true');const priorFill=el('div',undefined,'comparison-bar-fill bar-prior');priorFill.style.width=`${priorPct}%`;priorTrack.append(priorFill);priorRow.append(priorHeader,priorTrack);stack.append(latestRow,priorRow);tile.append(stack);}else if(hasZeroCrossing){renderZeroBaselineComparison(tile,{currentObs:story.current,priorObs:story.prior,el,positiveWord:/cash/i.test(story.title)?'Inflow':'Positive',negativeWord:/cash/i.test(story.title)?'Outflow':'Negative',ariaLabel:`${story.title} comparison`});}else{const pair=el('dl',undefined,'financial-pair');pair.append(metric(formatFinancialPeriod(story.current.period).label,story.conflicted?'Conflicting values':financialValue(story.current)),metric(story.prior?formatFinancialPeriod(story.prior.period).label:'Prior period',financialValue(story.prior)));tile.append(pair);}if(story.recent){tile.append(el('p',`Latest interim (${formatFinancialPeriod(story.recent.period).label}): ${financialValue(story.recent)}${/^[HQ]/.test(story.recent.period)?' · not annualised':''}`,'financial-recent financial-recent-highlight'));}tile.append(el('p',story.meaning,'financial-meaning'));for(const o of story.observations)tile.append(sourceLine(ipo,o.sourceIds,o.observedAt));panel.append(tile);}}
+ const subscription=slide('Subscription snapshot');subscription.classList.add('subscription-slide');const subs=ipo.observations.filter(o=>o.key.startsWith('subscription'));if(!subs.length){subscription.append(el('p','Subscription: Unavailable','value-unavailable'));}else{const primary=subs.find(s=>s.key==='subscription_total')||subs.find(s=>s.key==='subscription_retail')||subs[0];const mult=Number(primary?.value);const g=subscriptionGaugeMetrics(mult);const heroCard=el('div',undefined,'subscription-analytics-card');const heroHeader=el('div',undefined,'subscription-hero-header');const categoryShort=formatSubscriptionCategory(primary?.label,primary?.key);heroHeader.append(el('span',categoryShort==='Total'?'TOTAL DEMAND':`${categoryShort.toUpperCase()} DEMAND`,'subscription-badge-eyebrow'));const statusPill=el('span',g.statusText,'subscription-demand-chip');statusPill.dataset.demand=g.demandTier;heroHeader.append(statusPill);const heroBody=el('div',undefined,'subscription-hero-body');const heroStat=el('div',observationValue(primary),'subscription-hero-number');const gaugeBox=el('div',undefined,'subscription-gauge-box');gaugeBox.setAttribute('aria-hidden','true');gaugeBox.innerHTML=`<div class="demand-bar-track"><span class="demand-base-tick"></span><div class="demand-bar-fill ${g.overBase?'oversubscribed':'standard'}" style="width:${g.fillPct}%"></div></div><div class="demand-scale-labels"><span>0×</span><span class="demand-target-marker">1.0× Base</span><span>${g.maxScaleLabel}</span></div>`;heroBody.append(heroStat,gaugeBox);heroCard.append(heroHeader,heroBody);subscription.append(heroCard);const catList=el('div',undefined,'subscription-categories');for(const o of subs){const row=el('div',undefined,'subscription-cat-row');const shortLabel=formatSubscriptionCategory(o.label,o.key);const labelSpan=el('span',shortLabel,'subscription-cat-label');labelSpan.title=o.label;row.append(labelSpan,el('strong',observationValue(o),'subscription-cat-val'));catList.append(row,sourceLine(ipo,o.sourceIds,o.observedAt));}subscription.append(catList);}const subscriptionFreshness=el('p',undefined,'muted data-freshness');subscription.append(subscriptionFreshness,el('p','Subscription is demand at observation; it does not predict returns.','muted presentation-disclaimer'));
  const evidence=slide('Evidence & risks');
  renderEvidenceSlide(ipo, evidence, { el, safeLink, sourceLine, isEnrichmentNote });
- const controls=el('div',undefined,'carousel-controls');const dots=el('div',undefined,'carousel-dots');dots.setAttribute('aria-label','Choose research slide');const previous=el('button','←','research-step research-previous'),next=el('button','→','research-step research-next'),sectionTitle=el('span',undefined,'research-section-title');previous.type=next.type='button';previous.setAttribute('aria-label','Previous research slide');next.setAttribute('aria-label','Next research slide');controls.append(previous,dots,sectionTitle,next);let current=0,targetIndex=0,scrollLockTimer=0,measuredWidth=0,researchLayout=false;const panels=[...slider.children];index.textContent=`1/${panels.length}`;index.setAttribute('aria-label',`Slide 1 of ${panels.length}. Tap to advance.`);const goTo=nextIndex=>{const target=Math.max(0,Math.min(panels.length-1,nextIndex));targetIndex=target;current=target;if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(8);}catch{}sync();clearTimeout(scrollLockTimer);scrollLockTimer=setTimeout(()=>{scrollLockTimer=0;},450);slider.scrollTo({left:target*slider.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});};const go=delta=>goTo(targetIndex+delta);previous.onclick=()=>go(-1);next.onclick=()=>go(1);index.onclick=()=>goTo((targetIndex+1)%panels.length);const dotButtons=panels.map((panel,i)=>{const dot=el('button');dot.type='button';dot.setAttribute('aria-label',`Slide ${i+1}: ${panel.querySelector('h4').textContent}`);dot.onclick=()=>goTo(i);dots.append(dot);return dot;});const sync=()=>{index.textContent=`${current+1}/${panels.length}`;index.setAttribute('aria-label',`Slide ${current+1} of ${panels.length}. Tap to advance.`);controls.dataset.slide=String(current+1);sectionTitle.textContent=panels[current].querySelector('h4').textContent;previous.disabled=current===0;next.disabled=current===panels.length-1;panels.forEach((panel,i)=>{panel.inert=!researchLayout&&i!==current;panel.dataset.current=String(i===current);panel.setAttribute('aria-hidden',String(!researchLayout&&i!==current));panel.setAttribute('role','group');panel.setAttribute('aria-roledescription','slide');panel.setAttribute('aria-label',`${i+1} of ${panels.length}`);dotButtons[i].setAttribute('aria-pressed',String(i===current));dotButtons[i].hidden=panels.length>7&&Math.abs(i-Math.max(3,Math.min(panels.length-4,current)))>3;});};slider.addEventListener('scroll',()=>{if(researchLayout||slider.clientWidth!==measuredWidth)return;const settled=Math.max(0,Math.min(panels.length-1,Math.round(slider.scrollLeft/Math.max(1,slider.clientWidth))));if(scrollLockTimer&&settled!==targetIndex)return;clearTimeout(scrollLockTimer);scrollLockTimer=0;current=settled;targetIndex=settled;sync();},{passive:true});slider.addEventListener('keydown',e=>{if(!researchLayout&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){e.preventDefault();go(e.key==='ArrowLeft'?-1:1);}});let gesture=null;slider.addEventListener('pointerdown',e=>{if(researchLayout){const panel=e.target.closest('.carousel-slide');if(panel){current=panels.indexOf(panel);targetIndex=current;sync();}return;}clearTimeout(scrollLockTimer);scrollLockTimer=0;if(e.pointerType!=='mouse'||!e.isPrimary||e.button!==0||e.target.closest('a,button,input,summary'))return;gesture={x:e.clientX,y:e.clientY,id:e.pointerId,left:slider.scrollLeft,index:current};});slider.addEventListener('pointermove',e=>{if(!gesture||gesture.id!==e.pointerId)return;const dx=e.clientX-gesture.x,dy=e.clientY-gesture.y;if(!gesture.horizontal&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.4){gesture.horizontal=true;slider.setPointerCapture(e.pointerId);slider.classList.add('mouse-dragging');}if(gesture.horizontal){if(e.cancelable)e.preventDefault();slider.scrollLeft=gesture.left-dx;}});slider.addEventListener('pointerup',e=>{if(!gesture||gesture.id!==e.pointerId)return;const delta=swipeDirection(e.clientX-gesture.x,e.clientY-gesture.y),dest=gesture.index+delta;gesture=null;slider.classList.remove('mouse-dragging');if(slider.hasPointerCapture(e.pointerId))slider.releasePointerCapture(e.pointerId);goTo(dest);});slider.addEventListener('pointercancel',()=>{gesture=null;slider.classList.remove('mouse-dragging');goTo(current);});let touchOrigin=null;slider.addEventListener('touchstart',e=>{if(researchLayout||e.touches.length!==1||e.target.closest('a,button,input,summary')){touchOrigin=null;return;}clearTimeout(scrollLockTimer);scrollLockTimer=0;const t=e.touches[0];touchOrigin={x:t.clientX,y:t.clientY};},{passive:true});slider.addEventListener('touchend',e=>{if(!touchOrigin)return;const t=e.changedTouches[0],delta=swipeDirection(t.clientX-touchOrigin.x,t.clientY-touchOrigin.y);touchOrigin=null;if(delta)go(delta);},{passive:true});if(sharedSliderObserver){sliderResizeCallbacks.set(slider,()=>{if(!slider.isConnected||!slider.clientWidth)return;measuredWidth=slider.clientWidth;if(researchLayout)return;slider.scrollTo({left:current*measuredWidth,behavior:'instant'});sync();});sharedSliderObserver.observe(slider);}sync();
+ const controls=el('div',undefined,'carousel-controls');const dots=el('div',undefined,'carousel-dots');dots.setAttribute('aria-label','Choose research slide');const previous=el('button','←','research-step research-previous'),next=el('button','→','research-step research-next'),sectionTitle=el('span',undefined,'research-section-title');previous.type=next.type='button';previous.setAttribute('aria-label','Previous research slide');next.setAttribute('aria-label','Next research slide');controls.append(previous,dots,sectionTitle,next);let current=0,targetIndex=0,scrollLockTimer=0,measuredWidth=0,researchLayout=false;const panels=[...slider.children];index.textContent=`1/${panels.length}`;index.setAttribute('aria-label',`Slide 1 of ${panels.length}. Tap to advance.`);const goTo=nextIndex=>{const target=Math.max(0,Math.min(panels.length-1,nextIndex));targetIndex=target;current=target;if(typeof navigator!=='undefined'&&navigator.vibrate)try{navigator.vibrate(8);}catch{}sync();clearTimeout(scrollLockTimer);scrollLockTimer=setTimeout(()=>{scrollLockTimer=0;},450);slider.scrollTo({left:target*slider.clientWidth,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});};const go=delta=>goTo(targetIndex+delta);previous.onclick=()=>go(-1);next.onclick=()=>go(1);index.onclick=()=>goTo((targetIndex+1)%panels.length);const dotButtons=panels.map((panel,i)=>{const dot=el('button');dot.type='button';dot.setAttribute('aria-label',`Slide ${i+1}: ${panel.querySelector('h4').textContent}`);dot.onclick=()=>goTo(i);dots.append(dot);return dot;});const sync=()=>{index.textContent=`${current+1}/${panels.length}`;index.setAttribute('aria-label',`Slide ${current+1} of ${panels.length}. Tap to advance.`);controls.dataset.slide=String(current+1);sectionTitle.textContent=panels[current].querySelector('h4').textContent;previous.disabled=current===0;next.disabled=current===panels.length-1;panels.forEach((panel,i)=>{panel.inert=!researchLayout&&i!==current;panel.dataset.current=String(i===current);panel.setAttribute('aria-hidden',String(!researchLayout&&i!==current));panel.setAttribute('role','group');panel.setAttribute('aria-roledescription','slide');panel.setAttribute('aria-label',`${i+1} of ${panels.length}`);dotButtons[i].setAttribute('aria-pressed',String(i===current));dotButtons[i].hidden=panels.length>8&&Math.abs(i-Math.max(3,Math.min(panels.length-4,current)))>3;});};slider.addEventListener('scroll',()=>{if(researchLayout||slider.clientWidth!==measuredWidth)return;const settled=Math.max(0,Math.min(panels.length-1,Math.round(slider.scrollLeft/Math.max(1,slider.clientWidth))));if(scrollLockTimer&&settled!==targetIndex)return;clearTimeout(scrollLockTimer);scrollLockTimer=0;current=settled;targetIndex=settled;sync();},{passive:true});slider.addEventListener('keydown',e=>{if(!researchLayout&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){e.preventDefault();go(e.key==='ArrowLeft'?-1:1);}});let gesture=null;slider.addEventListener('pointerdown',e=>{if(researchLayout){const panel=e.target.closest('.carousel-slide');if(panel){current=panels.indexOf(panel);targetIndex=current;sync();}return;}clearTimeout(scrollLockTimer);scrollLockTimer=0;if(e.pointerType!=='mouse'||!e.isPrimary||e.button!==0||e.target.closest('a,button,input,summary'))return;gesture={x:e.clientX,y:e.clientY,id:e.pointerId,left:slider.scrollLeft,index:current};});slider.addEventListener('pointermove',e=>{if(!gesture||gesture.id!==e.pointerId)return;const dx=e.clientX-gesture.x,dy=e.clientY-gesture.y;if(!gesture.horizontal&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.4){gesture.horizontal=true;slider.setPointerCapture(e.pointerId);slider.classList.add('mouse-dragging');}if(gesture.horizontal){if(e.cancelable)e.preventDefault();slider.scrollLeft=gesture.left-dx;}});slider.addEventListener('pointerup',e=>{if(!gesture||gesture.id!==e.pointerId)return;const delta=swipeDirection(e.clientX-gesture.x,e.clientY-gesture.y),dest=gesture.index+delta;gesture=null;slider.classList.remove('mouse-dragging');if(slider.hasPointerCapture(e.pointerId))slider.releasePointerCapture(e.pointerId);goTo(dest);});slider.addEventListener('pointercancel',()=>{gesture=null;slider.classList.remove('mouse-dragging');goTo(current);});let touchOrigin=null;slider.addEventListener('touchstart',e=>{if(researchLayout||e.touches.length!==1||e.target.closest('a,button,input,summary')){touchOrigin=null;return;}clearTimeout(scrollLockTimer);scrollLockTimer=0;const t=e.touches[0];touchOrigin={x:t.clientX,y:t.clientY};},{passive:true});slider.addEventListener('touchend',e=>{if(!touchOrigin)return;const t=e.changedTouches[0],delta=swipeDirection(t.clientX-touchOrigin.x,t.clientY-touchOrigin.y);touchOrigin=null;if(delta)go(delta);},{passive:true});if(sharedSliderObserver){sliderResizeCallbacks.set(slider,()=>{if(!slider.isConnected||!slider.clientWidth)return;measuredWidth=slider.clientWidth;if(researchLayout)return;slider.scrollTo({left:current*measuredWidth,behavior:'instant'});sync();});sharedSliderObserver.observe(slider);}sync();
  const refs=el('details',undefined,'company-links');refs.setAttribute('aria-label','Company and source documents');refs.append(el('summary','Company & offer documents'),ipo.companyWebsite?safeLink('Company website',ipo.companyWebsite):el('span','Company website: Unavailable','value-unavailable'));if(ipo.documents.length)for(const doc of ipo.documents)refs.append(safeLink(doc.label,doc.url));else refs.append(el('span','Offer documents, exchange notices & registrar: Unavailable','value-unavailable'));
  for(const story of stories)for(const o of story.observations)evidence.append(sourceLine(ipo,o.sourceIds,o.observedAt));
  const researchSources=el('details',undefined,'research-sources');researchSources.append(el('summary','Sources & observation dates'));const freshness=el('div',undefined,'information-freshness');researchSources.append(freshness);const uniqueSources=new Map();for(const panel of panels){for(const line of panel.querySelectorAll('.source-line')){const key=line.textContent+'|'+[...line.querySelectorAll('a')].map(a=>a.href).join('|');if(!uniqueSources.has(key))uniqueSources.set(key,line);line.remove();}}for(const line of uniqueSources.values())researchSources.append(line);const auditAccordions=el('div',undefined,'evidence-audit-container');refs.hidden=true;auditAccordions.append(refs,researchSources);const history=el('details',undefined,'financial-history');history.append(el('summary','All disclosed financial periods'));for(const story of stories){history.append(el('h5',story.title));const table=el('dl');for(const o of story.observations)table.append(metric(financialPeriod(o.period).label,financialValue(o)));history.append(table);}if(stories.length)auditAccordions.append(history);evidence.append(auditAccordions);
@@ -3504,7 +3601,7 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
  item.setSaved=(saved,applied=false)=>{isSaved=Boolean(saved);isApplied=Boolean(applied);item.dataset.saved=String(isSaved);item.dataset.applied=String(isApplied);save.setAttribute('aria-label',isSaved?'Remove '+ipo.issuer+' from watchlist':'Save '+ipo.issuer+' to watchlist');save.setAttribute('aria-pressed',String(isSaved));syncMilestones();};item.setSocial=state=>{like.setAttribute('aria-pressed',String(state.liked));like.setAttribute('aria-label',(state.liked?'Unlike ':'Like ')+ipo.issuer);};item.setEvidence=enabled=>{item.classList.toggle('evidence-active',enabled);if(enabled){current=panels.length-1;targetIndex=current;sync();if(researchLayout){if(item.dataset.researchSelected==='true'&&!item.hidden)evidence.scrollIntoView({block:'start',behavior:'instant'});}else slider.scrollTo({left:current*slider.clientWidth,behavior:'instant'});}else{current=0;targetIndex=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});}};item.resetSlide=()=>{current=0;targetIndex=0;sync();if(!researchLayout)slider.scrollTo({left:0,behavior:'instant'});};item.destroy=()=>{clearTimeout(scrollLockTimer);sharedSliderObserver?.unobserve(slider);sliderResizeCallbacks.delete(slider);};item.updateLifecycle=clock=>{currentClock=clock;const state=getLifecycle(ipo,clock);badge.textContent=state.label;badge.dataset.status=state.status;item.dataset.lifecycle=state.status;const cta=slideAllotmentCta(ipo,state.status,clock);allotmentCta.hidden=!cta.show;if(cta.show){allotmentCtaLink.href=cta.url;allotmentCtaLink.setAttribute('aria-label',`Check allotment status for ${ipo.issuer} on official registrar (opens in a new tab)`);}syncMilestones();};item.updateLifecycle(now);item.setSaved(false,false);return item;
 }
 
-return {el,formatDate,createIPOCard};})();
+return {el,formatDate,subscriptionGaugeMetrics,createIPOCard};})();
 modules["src/storage/records.js"]=(()=>{const {isApplied}=modules["src/domain/allotment-status.js"];
 const {validateUserRecords, validTimestamp}=modules["src/domain/validation.js"];
 const RECORDS_KEY = 'ipo-radar.records.v1';
@@ -4354,7 +4451,7 @@ try {
  }
  renderCards();
  function updateStoryRing(buttonId,count){const btn=document.getElementById(buttonId);if(!btn)return;const ring=btn.querySelector('.story-ring');if(!ring)return;btn.dataset.count=String(count);let svg=ring.querySelector('.story-ring-svg');if(!svg){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','story-ring-svg');svg.setAttribute('viewBox','0 0 54 54');svg.setAttribute('aria-hidden','true');const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');circle.setAttribute('class','story-ring-circle');circle.setAttribute('cx','27');circle.setAttribute('cy','27');circle.setAttribute('r','24.5');circle.setAttribute('fill','none');circle.setAttribute('stroke-width','2.5');circle.setAttribute('stroke-linecap','round');svg.appendChild(circle);ring.prepend(svg);}const circle=svg.querySelector('.story-ring-circle');if(!circle)return;const C=2*Math.PI*24.5;if(count<=0){circle.setAttribute('stroke','url(#ig-story-muted)');circle.setAttribute('stroke-dasharray','none');circle.setAttribute('stroke-dashoffset','0');circle.setAttribute('stroke-opacity','0.6');}else if(count===1){circle.setAttribute('stroke','url(#ig-story-gradient)');circle.setAttribute('stroke-dasharray','none');circle.setAttribute('stroke-dashoffset','0');circle.setAttribute('stroke-opacity','1');}else{circle.setAttribute('stroke','url(#ig-story-gradient)');circle.setAttribute('stroke-opacity','1');const gap=8;const dash=Math.max(6,(C/count)-gap);circle.setAttribute('stroke-dasharray',`${dash.toFixed(2)} ${gap.toFixed(2)}`);circle.setAttribute('stroke-dashoffset',`${(-(gap/2)).toFixed(2)}`);}}
- function updateAllStoryRings(scopedIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment))){const now=clock();updateStoryRing('story-walkthrough',1);updateStoryRing('story-all',scopedIpos.length);updateStoryRing('story-closing',scopedIpos.filter(i=>matchesStory(i,'closing',now)).length);updateStoryRing('story-upcoming',scopedIpos.filter(i=>matchesStory(i,'upcoming',now)).length);updateStoryRing('story-open',scopedIpos.filter(i=>matchesStory(i,'open',now)).length);updateStoryRing('story-allotment',scopedIpos.filter(i=>matchesStory(i,'allotment',now)).length);updateStoryRing('story-listing',scopedIpos.filter(i=>matchesStory(i,'listing',now)).length);}
+ function updateAllStoryRings(scopedIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment))){const now=clock();const counts={closing:scopedIpos.filter(i=>matchesStory(i,'closing',now)).length,open:scopedIpos.filter(i=>matchesStory(i,'open',now)).length,allotment:scopedIpos.filter(i=>matchesStory(i,'allotment',now)).length,listing:scopedIpos.filter(i=>matchesStory(i,'listing',now)).length,upcoming:scopedIpos.filter(i=>matchesStory(i,'upcoming',now)).length};updateStoryRing('story-walkthrough',1);updateStoryRing('story-all',scopedIpos.length);updateStoryRing('story-closing',counts.closing);updateStoryRing('story-upcoming',counts.upcoming);updateStoryRing('story-open',counts.open);updateStoryRing('story-allotment',counts.allotment);updateStoryRing('story-listing',counts.listing);const bar=document.querySelector('.story-bar');if(bar){const stagePriority=['closing','open','allotment','listing','upcoming'];const sorted=[...stagePriority].sort((a,b)=>Number(counts[b]>0)-Number(counts[a]>0)||stagePriority.indexOf(a)-stagePriority.indexOf(b));for(const id of ['walkthrough','all',...sorted]){const node=document.getElementById('story-'+id);if(node)bar.append(node);}}}
  const PAGE_SIZE=30;let visibleLimit=PAGE_SIZE;const showMoreBtn=document.createElement('button');showMoreBtn.type='button';showMoreBtn.className='feed-show-more';showMoreBtn.hidden=true;$('#catalogue').after(showMoreBtn);
  showMoreBtn.onclick=()=>{visibleLimit+=PAGE_SIZE;filter({keepLimit:true});};
  function filter({keepLimit=false}={}){if(!keepLimit)visibleLimit=PAGE_SIZE;const ordered=sortFeed(catalogue.ipos,clock());if(ordered.some((ipo,i)=>$('#catalogue').children[i]!==cards.get(ipo.id)))for(const ipo of ordered)$('#catalogue').append(cards.get(ipo.id));const query=$('#search').value.trim().toLocaleLowerCase();const stage=$('#lifecycle-filter').value;const segmentIpos=catalogue.ipos.filter(i=>matchesSegment(i,activeSegment));let count=0,shown=0;for(const ipo of ordered){const card=cards.get(ipo.id);const match=matchesSegment(ipo,activeSegment)&&ipo.issuer.toLocaleLowerCase().includes(query)&&(stage==='all'||card.dataset.lifecycle===stage)&&matchesStory(ipo,storyFilter,clock());if(match)count++;const show=match&&shown<visibleLimit;if(show)shown++;card.hidden=!show;}showMoreBtn.hidden=shown>=count;if(!showMoreBtn.hidden)showMoreBtn.textContent=`Show more IPOs (${count-shown} more)`;document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.stage===stage)));syncSegmentTabs();$('#count').textContent=`${count} of ${segmentIpos.length} issues`;$('#empty').hidden=count!==0;const emptyMsg=$('#empty-message'),emptyActions=$('#empty-actions');if(emptyMsg)emptyMsg.textContent=catalogue.previewScope==='current'?`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in the available source coverage. Other sources or event dates are unverified; this does not establish that no IPOs exist.`:`No matching ${activeSegment==='sme'?'SME':'Mainboard'} IPOs in this catalogue.`;if(emptyActions){emptyActions.replaceChildren();if(count===0){if(query||stage!=='all'||storyFilter!=='all'){const resetBtn=document.createElement('button');resetBtn.type='button';resetBtn.id='empty-reset';resetBtn.textContent='Reset filters';resetBtn.onclick=()=>resetFeed();emptyActions.append(resetBtn);}const otherSeg=activeSegment==='sme'?'mainboard':'sme';if(catalogue.ipos.some(i=>matchesSegment(i,otherSeg))){const switchBtn=document.createElement('button');switchBtn.type='button';switchBtn.textContent=otherSeg==='sme'?'Switch to SME':'Switch to Mainboard';switchBtn.onclick=()=>setSegment(otherSeg,{openFeed:true});emptyActions.append(switchBtn);}}}$('#finder-results').textContent=`Show ${count} ${count===1?'IPO':'IPOs'}`;document.querySelectorAll('.story:not(#story-walkthrough)').forEach(button=>button.setAttribute('aria-pressed',String(button.id===({closing:'story-closing',allotment:'story-allotment',listing:'story-listing'}[storyFilter]||(stage==='open'?'story-open':stage==='upcoming'?'story-upcoming':'story-all')))));suggestions?.update(segmentIpos);researchLayout?.refresh();updateAllStoryRings(segmentIpos);}
