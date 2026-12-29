@@ -492,6 +492,33 @@ const labels = {
   allotment_published: 'Allotment out', listed: 'Listed', unknown: 'Dates unavailable',
 };
 const stamp = value => value instanceof Date ? value.getTime() : typeof value === 'number' ? value : validTimestamp(value) ? Date.parse(value) : NaN;
+const IST_OFFSET_MS = 330 * 60000;
+const DAY_MS = 86400000;
+const DATE_ONLY_IST_HOURS = {
+  opensAt: 10,           // NSE/BSE IPO bidding opens at 10:00 AM IST
+  closesAt: 17,          // NSE/BSE bidding / UPI cutoff is 5:00 PM IST
+  listingExpectedAt: 10, // NSE/BSE Mainboard & SME listing open is 10:00 AM IST
+  listedAt: 10,
+};
+const istDayStartMs = ms => Math.floor((ms + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+/**
+ * Resolve a timeline milestone to epoch ms, mapping date-only schedules
+ * (`timelinePrecision === 'date'`) to real Indian IPO market hours instead of
+ * 12:00 AM midnight. Returns NaN for unconfirmed date-only `allotmentExpectedAt`
+ * because registrar publication times vary with no fixed exchange cutoff.
+ */
+function effectiveMilestoneStamp(ipo, field) {
+  const raw = ipo?.timeline?.[field];
+  if (!raw || !validTimestamp(raw)) return NaN;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return NaN;
+  if (ipo?.timelinePrecision === 'date') {
+    if (field === 'allotmentExpectedAt') return NaN;
+    const hour = DATE_ONLY_IST_HOURS[field];
+    if (hour !== undefined) return istDayStartMs(parsed) + hour * 3600000;
+  }
+  return parsed;
+}
 function timeLeft(target, now) {
   const remaining = target - now;
   if (remaining <= 0) return null;
@@ -508,9 +535,9 @@ function getLifecycle(ipo, now = new Date()) {
   if (!Number.isFinite(current) || !ipo?.timeline) return result('unknown');
   const t = ipo.timeline;
   for (const value of Object.values(t)) if (value !== null && value !== undefined && !validTimestamp(value)) return result('unknown');
-  const opened = stamp(t.opensAt), closeStamp=stamp(t.closesAt);
+  const opened = stamp(t.opensAt);
   // Date-only schedules close at the 17:00 IST application cutoff.
-  const closed = ipo.timelinePrecision==='date'&&Number.isFinite(closeStamp)?Math.floor((closeStamp+330*60000)/86400000)*86400000-330*60000+17*3600000:closeStamp;
+  const closed = effectiveMilestoneStamp(ipo, 'closesAt');
   if (Number.isFinite(opened) && Number.isFinite(closed) && closed < opened) return result('unknown');
   const allotment = stamp(t.allotmentPublishedAt), listing = stamp(t.listedAt);
   if (Number.isFinite(listing) && Number.isFinite(allotment) && listing < allotment) return result('unknown');
@@ -528,16 +555,11 @@ function catalogueClock(catalogue, now = new Date()) {
   return catalogue.mode === 'demo' ? catalogue.referenceAt : now;
 }
 
-return {getLifecycle,catalogueClock};})();
-modules["src/domain/story-filters.js"]=(()=>{const {getLifecycle}=modules["src/domain/lifecycle.js"];
+return {effectiveMilestoneStamp,getLifecycle,catalogueClock};})();
+modules["src/domain/story-filters.js"]=(()=>{const {getLifecycle, effectiveMilestoneStamp}=modules["src/domain/lifecycle.js"];
 const {validTimestamp}=modules["src/domain/validation.js"];
 const day = at => validTimestamp(at)?Math.floor((Date.parse(at)+330*60000)/86400000):NaN;
-const closingCutoff = ipo => {
- const at=ipo?.timeline?.closesAt;
- if(!validTimestamp(at))return NaN;
- const stamp=Date.parse(at);
- return ipo.timelinePrecision==='date'?day(at)*86400000-330*60000+17*3600000:stamp;
-};
+const closingCutoff = ipo => effectiveMilestoneStamp(ipo, 'closesAt');
 function matchesStory(ipo, filter, now) {
  const t=ipo.timeline;
  if(!validTimestamp(now))return false;
@@ -598,7 +620,7 @@ const valid=value=>value&&typeof value==='object'&&!Array.isArray(value)&&Object
 }
 
 return {createSocialStore};})();
-modules["src/domain/feed-order.js"]=(()=>{const {getLifecycle}=modules["src/domain/lifecycle.js"];
+modules["src/domain/feed-order.js"]=(()=>{const {getLifecycle, effectiveMilestoneStamp}=modules["src/domain/lifecycle.js"];
 const {validTimestamp}=modules["src/domain/validation.js"];
 const dayFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
 const day = value => validTimestamp(value) ? dayFormat.format(new Date(value)) : null;
@@ -622,13 +644,8 @@ function effectiveIssueSize(ipo) {
   return null;
 }
 function effectiveCloseMs(ipo) {
-  const closeAt = ipo?.timeline?.closesAt;
-  if (!validTimestamp(closeAt)) return Infinity;
-  const ms = Date.parse(closeAt);
-  if (ipo.timelinePrecision === 'date') {
-    return Math.floor((ms + 330 * 60000) / 86400000) * 86400000 - 330 * 60000 + 17 * 3600000;
-  }
-  return ms;
+  const ms = effectiveMilestoneStamp(ipo, 'closesAt');
+  return Number.isFinite(ms) ? ms : Infinity;
 }
 /** Sort IPO cards according to active discovery criteria without mutating inputs. */
 function sortFeed(ipos, now, sortBy = 'default') {
@@ -713,10 +730,13 @@ function isLocalShare(url) {
 }
 
 return {shareLinks,isLocalShare};})();
-modules["src/domain/research-actions.js"]=(()=>{const istDay = value => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
+modules["src/domain/research-actions.js"]=(()=>{const {effectiveMilestoneStamp}=modules["src/domain/lifecycle.js"];
+const istDay = value => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
 function closingDayCountdown(ipo, now, state) {
  if(state.status!=='open'||!ipo.timeline.closesAt||istDay(now)!==istDay(ipo.timeline.closesAt))return null;
- const minutes=Math.ceil((Date.parse(ipo.timeline.closesAt)-Date.parse(now))/60000);
+ const closeMs=effectiveMilestoneStamp(ipo,'closesAt');
+ if(!Number.isFinite(closeMs))return null;
+ const minutes=Math.ceil((closeMs-Date.parse(now))/60000);
  if(minutes<=0)return null;
  const hours=Math.floor(minutes/60), remainder=minutes%60;
  return `Closes today · ${hours?hours+'h ':''}${remainder}m left`;
@@ -3350,8 +3370,13 @@ function renderOverviewTimeline(ipo, { el, now = new Date() } = {}) {
     }
 
     if (item.date) {
+      const timeNote = item.name === 'Closes'
+        ? ' (5:00 pm IST cutoff)'
+        : item.name === 'Listing'
+          ? ' (10:00 am IST listing)'
+          : '';
       const fullDate = ipo.timelinePrecision === 'date'
-        ? dayDates.format(new Date(item.date)) + ' IST' + (item.name === 'Closes' ? ' (5:00 pm IST cutoff)' : '')
+        ? dayDates.format(new Date(item.date)) + ' IST' + timeNote
         : dates.format(new Date(item.date)) + ' IST';
       const stateLabel = item.isConfirmed ? 'Confirmed' : 'Estimated';
       dd.title = `${item.name}: ${fullDate} · ${stateLabel}`;
@@ -3513,7 +3538,7 @@ function renderCompositionCard(ipo, { el, minimalCards = false }) {
 return {formatMilestoneDate,calculateMinimumInvestment,getIssueSizeDetails,getIssueCompositionDetails,renderOverviewTimeline,renderInvestmentSummary,renderCompositionCard};})();
 modules["src/components/ipo-card.js"]=(()=>{const {informationFreshness}=modules["src/domain/data-freshness.js"];
 const {financialStories,financialPeriod,financialValue,financialPages,consolidateFinancialStories,valuationRatios}=modules["src/domain/financial-story.js"];
-const {getLifecycle}=modules["src/domain/lifecycle.js"];
+const {getLifecycle, effectiveMilestoneStamp}=modules["src/domain/lifecycle.js"];
 const {slideAllotmentCta}=modules["src/domain/allotment-status.js"];
 const {closingDayCountdown,swipeDirection}=modules["src/domain/research-actions.js"];
 const {renderEnrichmentDetails,isEnrichmentNote}=modules["src/components/enrichment-slot.js"];
@@ -3577,10 +3602,10 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
     applyBtn.title=isUpcoming?'Mark whether you pre-applied for this IPO':'Mark whether you applied for this IPO';
   }
   const nowStamp=Date.parse(currentClock);
-  const openStamp=ipo.timeline.opensAt?Date.parse(ipo.timeline.opensAt):NaN;
-  const closeStamp=ipo.timeline.closesAt?Date.parse(ipo.timeline.closesAt):NaN;
-  const allotmentStamp=Date.parse(ipo.timeline.allotmentPublishedAt||ipo.timeline.allotmentExpectedAt);
-  const listingStamp=Date.parse(ipo.timeline.listedAt||ipo.timeline.listingExpectedAt);
+  const openStamp=effectiveMilestoneStamp(ipo,'opensAt');
+  const closeStamp=effectiveMilestoneStamp(ipo,'closesAt');
+  const allotmentStamp=ipo.timeline.allotmentPublishedAt?Date.parse(ipo.timeline.allotmentPublishedAt):effectiveMilestoneStamp(ipo,'allotmentExpectedAt');
+  const listingStamp=ipo.timeline.listedAt?Date.parse(ipo.timeline.listedAt):effectiveMilestoneStamp(ipo,'listingExpectedAt');
   const opensCrossed=Number.isFinite(openStamp)&&nowStamp>=openStamp;
   const closesCrossed=Number.isFinite(closeStamp)&&nowStamp>=closeStamp;
   const allotmentCrossed=Boolean(ipo.timeline.allotmentPublishedAt)&&(Number.isFinite(Date.parse(ipo.timeline.allotmentPublishedAt))?nowStamp>=Date.parse(ipo.timeline.allotmentPublishedAt):true);
