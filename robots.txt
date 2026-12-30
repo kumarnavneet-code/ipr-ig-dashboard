@@ -1,0 +1,48 @@
+# IPO WISE crawler policy
+# Allow search engines & social link-preview bots; disallow bulk/training scrapers.
+# Note: Enforce hard rate limits & bot rules at Cloudflare edge.
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: WhatsApp
+Allow: /
+
+User-agent: facebookexternalhit
+Allow: /
+
+User-agent: Twitterbot
+Allow: /
+
+User-agent: LinkedInBot
+Allow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: HTTrack
+Disallow: /
+
+User-agent: Scrapy
+Disallow: /
+
+User-agent: MJ12bot
+Disallow: /
+
+User-agent: AhrefsBot
+Disallow: /
+
+User-agent: SemrushBot
+Disallow: /
+
+User-agent: *
+Allow: /
+Disallow: /schemas/
+
+Sitemap: https://kumarnavneet-code.github.io/ipr-ig-dashboard/sitemap.xml
