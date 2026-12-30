@@ -1,6 +1,5 @@
 # IPO WISE crawler policy
 # Allow search engines & social link-preview bots; disallow bulk/training scrapers.
-# Note: Enforce hard rate limits & bot rules at Cloudflare edge.
 
 User-agent: Googlebot
 Allow: /

@@ -539,7 +539,7 @@ function getLifecycle(ipo, now = new Date()) {
   // Date-only schedules close at the 17:00 IST application cutoff.
   const closed = effectiveMilestoneStamp(ipo, 'closesAt');
   if (Number.isFinite(opened) && Number.isFinite(closed) && closed < opened) return result('unknown');
-  const allotment = stamp(t.allotmentPublishedAt), listing = stamp(t.listedAt);
+  const allotment = stamp(t.allotmentPublishedAt), listing = effectiveMilestoneStamp(ipo, 'listedAt');
   if (Number.isFinite(listing) && Number.isFinite(allotment) && listing < allotment) return result('unknown');
   if ((Number.isFinite(allotment) && Number.isFinite(closed) && allotment < closed) ||
       (Number.isFinite(listing) && Number.isFinite(closed) && listing < closed)) return result('unknown');
@@ -567,7 +567,7 @@ function matchesStory(ipo, filter, now) {
  if(filter==='open')return getLifecycle(ipo,now).status==='open';
  if(filter==='closing')return Boolean(t.closesAt)&&day(t.closesAt)===day(now)&&Date.parse(now)<closingCutoff(ipo)&&!['closed','allotment_published','listed'].includes(getLifecycle(ipo,now).status);
  if(filter==='allotment'){const at=t.allotmentPublishedAt;return getLifecycle(ipo,now).status==='allotment_published'&&Boolean(at)&&Date.parse(at)<=Date.parse(now)&&day(at)>=day(now)-2&&day(at)<=day(now);}
- if(filter==='listing'){const at=t.listedAt||t.listingExpectedAt;return Boolean(at)&&day(at)>=day(now)&&day(at)<=day(now)+1;}
+ if(filter==='listing'){const field=t.listedAt?'listedAt':'listingExpectedAt';const at=t[field];const cutoff=effectiveMilestoneStamp(ipo,field);return Boolean(at)&&day(at)>=day(now)&&day(at)<=day(now)+1&&Number.isFinite(cutoff)&&Date.parse(now)<cutoff&&getLifecycle(ipo,now).status!=='listed';}
  return true;
 }
 function normalizeSegment(value) {
@@ -3605,11 +3605,12 @@ function createIPOCard(ipo,{now=new Date().toISOString(),onSave=()=>{},onApply=(
   const openStamp=effectiveMilestoneStamp(ipo,'opensAt');
   const closeStamp=effectiveMilestoneStamp(ipo,'closesAt');
   const allotmentStamp=ipo.timeline.allotmentPublishedAt?Date.parse(ipo.timeline.allotmentPublishedAt):effectiveMilestoneStamp(ipo,'allotmentExpectedAt');
-  const listingStamp=ipo.timeline.listedAt?Date.parse(ipo.timeline.listedAt):effectiveMilestoneStamp(ipo,'listingExpectedAt');
+  const confirmedListingStamp=effectiveMilestoneStamp(ipo,'listedAt');
+  const listingStamp=ipo.timeline.listedAt?confirmedListingStamp:effectiveMilestoneStamp(ipo,'listingExpectedAt');
   const opensCrossed=Number.isFinite(openStamp)&&nowStamp>=openStamp;
   const closesCrossed=Number.isFinite(closeStamp)&&nowStamp>=closeStamp;
   const allotmentCrossed=Boolean(ipo.timeline.allotmentPublishedAt)&&(Number.isFinite(Date.parse(ipo.timeline.allotmentPublishedAt))?nowStamp>=Date.parse(ipo.timeline.allotmentPublishedAt):true);
-  const listingCrossed=Boolean(ipo.timeline.listedAt)&&(Number.isFinite(Date.parse(ipo.timeline.listedAt))?nowStamp>=Date.parse(ipo.timeline.listedAt):true);
+  const listingCrossed=Boolean(ipo.timeline.listedAt)&&(Number.isFinite(confirmedListingStamp)?nowStamp>=confirmedListingStamp:true);
 
   if(isApplied){
     item.classList.add('ipo-applied-state');
