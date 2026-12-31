@@ -1345,9 +1345,10 @@ function slideAllotmentCta(ipo, lifecycleStatus, now = new Date().toISOString())
 // A basis-of-allotment document is evidence of publication, not an applicant lookup.
 // This route is bound to the official registrar host already present in issuer evidence.
 const REGISTRAR_STATUS_TARGETS=[
- {match:u=>u.hostname==='in.mpms.mufg.com'&&(/^\/Initial_Offer\/PDF\/[1-9]\d*\/BasisOfAllotment\.pdf$/i.test(u.pathname)||u.pathname==='/Initial_Offer/public-issues.html'),url:'https://in.mpms.mufg.com/Initial_Offer/public-issues.html'},
- {match:u=>(['ipo.bigshareonline.com','ipo1.bigshareonline.com','ipo2.bigshareonline.com'].includes(u.hostname)&&/^\/(?:IPO_Status|ipo_status)\.html$/i.test(u.pathname))||(u.hostname==='www.bigshareonline.com'&&/^\/(?:ipo_allotment_status|corporate_announcement)\.aspx$/i.test(u.pathname)),url:'https://ipo.bigshareonline.com/IPO_Status.html'},
- {match:u=>(u.hostname==='ipostatus.kfintech.com'&&/^\/?$/.test(u.pathname))||((u.hostname==='ris.kfintech.com'||u.hostname==='risop.kfintech.com')&&/^\/ipostatus\/?$/i.test(u.pathname)),url:'https://ipostatus.kfintech.com/'}
+ {match:u=>u.hostname==='in.mpms.mufg.com'&&(/^\/Initial_Offer\/PDF\/[1-9]\d*\/BasisOfAllotment\.pdf$/i.test(u.pathname)||u.pathname==='/Initial_Offer/public-issues.html'),url:()=> 'https://in.mpms.mufg.com/Initial_Offer/public-issues.html'},
+ {match:u=>['ipo.bigshareonline.com','ipo1.bigshareonline.com','ipo2.bigshareonline.com'].includes(u.hostname)&&/^\/(?:IPO_Status|ipo_status)\.html$/i.test(u.pathname),url:u=>`https://${u.hostname}/IPO_Status.html`},
+ {match:u=>u.hostname==='www.bigshareonline.com'&&/^\/(?:ipo_allotment_status|corporate_announcement)\.aspx$/i.test(u.pathname),url:()=> 'https://ipo.bigshareonline.com/IPO_Status.html'},
+ {match:u=>(u.hostname==='ipostatus.kfintech.com'&&/^\/?$/.test(u.pathname))||((u.hostname==='ris.kfintech.com'||u.hostname==='risop.kfintech.com')&&/^\/ipostatus\/?$/i.test(u.pathname)),url:()=> 'https://ipostatus.kfintech.com/'}
 ];
 function registrarStatusURL(candidates){
  for(const source of candidates){
@@ -1355,7 +1356,7 @@ function registrarStatusURL(candidates){
    const u=new URL(source.url);
    if(u.protocol!=='https:'||u.username||u.password||u.port)continue;
    const target=REGISTRAR_STATUS_TARGETS.find(entry=>entry.match(u));
-   if(target)return target.url;
+   if(target)return target.url(u);
   }catch{ /* Invalid or unsupported registrar evidence has no lookup destination. */ }
  }
  return null;
